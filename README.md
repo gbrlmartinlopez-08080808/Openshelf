@@ -1,5 +1,9 @@
 # OpenShelf
 
+**[Try OpenShelf](https://openshelf-apps.vercel.app/)** · **[Contribute in five minutes](https://github.com/gbrlmartinlopez-08080808/Openshelf/issues/1)**
+
+Help improve the catalog: report a broken upstream link, suggest a missing desktop app, or point out a confusing trust-score signal. No install or download is required to help.
+
 An app store for open-source Windows and Mac apps. A crawler finds apps on GitHub every day, gives each one a trust score, and builds a static website where people can search, compare and download straight from each project's official GitHub release.
 
 ## How it works
