@@ -1,0 +1,68 @@
+name: Update catalog
+
+# Every day: discover new open-source apps (Homebrew, Scoop, Flathub, curated lists,
+# GitHub topics, suggestions from the site), refresh releases, icons and trust
+# scores, record stars for "trending", then publish the data to the gh-pages
+# branch, which GitHub Pages serves for free. The live site
+# (openshelf-apps.vercel.app) reads it from there.
+#
+# Free: public repos get unlimited Actions minutes and free Pages hosting.
+# No secrets needed. gh-pages is replaced by a single commit each run, so the
+# repository does not grow day after day.
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: catalog
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests==2.32.3 pillow==11.0.0 cairosvg==2.7.1
+      # The cache keeps crawl state and star history between runs (only stale apps are re-fetched).
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: crawler/.cache
+          key: crawler-${{ github.run_id }}
+          restore-keys: crawler-
+      # First run ever (or after the cache expires): start from the crawl state in seed/.
+      - name: Restore seed crawl state
+        if: steps.cache.outputs.cache-matched-key == ''
+        run: |
+          if ls seed/cache.tgz.part-* >/dev/null 2>&1; then
+            cat seed/cache.tgz.part-* | tar -xz -C crawler
+          fi
+      - name: Crawl
+        env:
+          CRAWLER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 crawler/crawl.py all
+      - name: Bundle page and code
+        run: python3 crawler/build_shell.py
+      - name: Publish data to gh-pages
+        run: |
+          mkdir -p pages && cp -r site/data pages/data
+          printf '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=https://openshelf-apps.vercel.app/"><title>OpenShelf</title>' > pages/index.html
+          touch pages/.nojekyll
+          cd pages
+          git init -q -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Catalog update $(date -u +%F)"
+          git push -q --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" gh-pages
+      - name: Notify search engines (IndexNow)
+        continue-on-error: true
+        run: python3 crawler/indexnow.py
