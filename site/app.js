@@ -619,7 +619,7 @@ async function viewCompare(ids) {
     ["Contributors", apps.map((a) => (a.committers ? nf.format(a.committers) : "–")), best(apps.map((a) => a.committers))],
     ["Last code change", apps.map((a) => ago(a.pushed))],
     ["OpenSSF Scorecard", apps.map((a) => (a.scorecard != null ? a.scorecard + " / 10" : `<span class="muted">Not scanned</span>`)), best(apps.map((a) => a.scorecard))],
-    ["Checksums", ds.map((d) => yes(d?.release?.integrity?.checksums))],
+    ["Checksum evidence", ds.map((d) => d?.release?.integrity?.checksums ? "Found" : "Not found")],
     ["Signed files", ds.map((d) => yes(d?.release?.integrity?.signatures))],
     ["License", apps.map((a) => esc(a.license === "NOASSERTION" ? "Custom" : a.license))],
     ["Created", apps.map((a) => year(a.created))],
@@ -668,7 +668,7 @@ async function openInstall(a) {
   const d = (await detail(a)) || { files: [], pros: [], cons: [] };
   if (!ov.isConnected) return;
   const os = preferredOS(a);
-  const files = (d.files || []).slice();
+  const files = (d.files || []).filter((f) => !/dsym|dbgsym/i.test(f.name));
   const mine = files.filter((f) => f.os === os).sort((x, y) => rankFile(y, os) - rankFile(x, os));
   const rest = files.filter((f) => f.os !== os).sort((x, y) => rankFile(y, x.os) - rankFile(x, y.os));
   const all = [...mine, ...rest];
@@ -698,13 +698,21 @@ async function openInstall(a) {
       ${cmds.length ? `<div class="sheet-card"><strong>${all.length ? "Or install with a command" : "Install with a command"}</strong>${cmds.map(([k, c]) => `<div class="eyebrow caps" style="margin-top:12px">${k === "brew" ? "Mac · Homebrew" : "Windows · Scoop"}</div><div class="cmd"><code>${esc(c)}</code><button class="copy" data-copy="${esc(c)}">Copy</button></div>`).join("")}</div>` : ""}
       ${risky && all.length ? `<label class="fopt" style="margin:14px 0 0;font-size:13px"><input type="checkbox" id="ack"> I've read the warnings and want to download anyway</label>` : ""}
       ${all.length ? `<a class="btn btn-dark big" id="dl-go" target="_blank" rel="noopener" href="#">${DL}<span id="dl-label">Download</span></a>` : `<a class="btn btn-line big" href="https://github.com/${esc(a.repo)}" target="_blank" rel="noopener">Open the project on GitHub</a>`}
-      <div class="foot">Downloads come straight from github.com/${esc(a.repo)}. ${d.release?.integrity?.checksums ? "Checksums are published, so you can verify the file." : "No checksums are published for this release."}</div>
+      ${all.length ? '<div class="foot" id="dl-digest" aria-live="polite"></div>' : ""}
+      <div class="foot">Downloads come straight from github.com/${esc(a.repo)}. Check the upstream release notes for verification details.</div>
     </div>`;
   const go = $("#dl-go", ov);
   const sync = () => {
     if (!go) return;
     const f = all[+($('input[name="dlf"]:checked', ov)?.value || 0)]; const L = fileLabel(f);
     go.href = f.url; $("#dl-label", ov).textContent = `Download ${L.ext}${f.size ? " · " + bytes(f.size) : ""}`;
+    const digest = $("#dl-digest", ov);
+    if (digest) {
+      digest.style.overflowWrap = "anywhere";
+      digest.textContent = f.sha256_source === "release_notes" && /^[a-f0-9]{64}$/.test(f.sha256)
+        ? "SHA-256 (project release notes): " + f.sha256
+        : "OpenShelf did not find an exact SHA-256 for this file.";
+    }
     const blocked = risky && !$("#ack", ov)?.checked;
     go.style.opacity = blocked ? ".4" : ""; go.style.pointerEvents = blocked ? "none" : ""; go.setAttribute("aria-disabled", String(blocked));
   };
@@ -793,7 +801,7 @@ function railHTML(a, d) {
       <tr><td>Created</td><td>${year(a.created)}</td></tr>
       <tr><td>Last code change</td><td>${ago(a.pushed)}</td></tr>
       ${d ? `<tr><td>Releases</td><td>${d.releaseCount ?? "–"}${d.releaseCount >= 25 ? "+" : ""}</td></tr>
-      <tr><td>Checksums</td><td>${yes(integ.checksums)}</td></tr><tr><td>Signed files</td><td>${yes(integ.signatures)}</td></tr>` : ""}
+      <tr><td>Checksum evidence</td><td>${integ.checksums ? "Found" : "Not found"}</td></tr><tr><td>Signed files</td><td>${yes(integ.signatures)}</td></tr>` : ""}
       <tr><td>OpenSSF Scorecard</td><td>${a.scorecard != null ? a.scorecard + " / 10" : "Not scanned"}</td></tr>
     </tbody></table></div>
     ${sim.length ? `<div class="panel"><h3>Similar apps</h3><div class="similar">${sim.map((x) => `<a class="row" href="#app-${x.id}">${iconHTML(x)}<div><strong>${esc(x.name)}</strong><span class="d">${esc(x.desc)}</span></div>${trustPill(x)}</a>`).join("")}</div></div>` : ""}`;
@@ -875,7 +883,7 @@ function trustHTML(a, d) {
       : `<div class="panel"><h3 class="serif">OpenSSF Scorecard</h3><p class="muted" style="font-size:14px;margin:6px 0 0">This project hasn't been scanned by the OpenSSF Scorecard yet, so its security practices are unverified. The security part of the score stays low until a report exists.</p></div>`}
     <div class="panel"><h3 class="serif">Before you install</h3><ol class="numbered">
       <li><span>Download only from the Get button on this page or the project's GitHub releases. Avoid mirrors and “cracked” sites.</span></li>
-      ${d.release?.integrity?.checksums ? `<li><span>The project publishes checksums. Compare the file's SHA-256 with theirs:<div class="cmd"><code>${a.platforms.includes("windows") ? "certutil -hashfile FILE SHA256" : "shasum -a 256 FILE"}</code></div></span></li>` : `<li><span>No checksum file is published, so you can't verify the download byte for byte.</span></li>`}
+      ${d.release?.integrity?.checksums ? `<li><span>Checksum evidence was found. If the project lists a SHA-256 for your exact file, compare it with:<div class="cmd"><code>${a.platforms.includes("windows") ? "certutil -hashfile FILE SHA256" : "shasum -a 256 FILE"}</code></div></span></li>` : `<li><span>OpenShelf did not find checksum evidence in the release data it checked. The project may publish it elsewhere.</span></li>`}
       ${tips.join("")}
       <li><span>Check the reviews. If other people report something suspicious, don't install it.</span></li>
     </ol></div>

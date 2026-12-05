@@ -396,7 +396,7 @@ def fetch_meta():
 # ---------------------------------------------------------------- assets
 WIN_EXT = (".exe", ".msi", ".msix", ".msixbundle", ".appx", ".appxbundle")
 MAC_EXT = (".dmg", ".pkg")
-SKIP_WORDS = ("blockmap", "symbols", "debug", "pdb", "source", "src", "sha256", "sha512",
+SKIP_WORDS = ("blockmap", "symbols", "debug", "pdb", "dsym", "dbgsym", "source", "src", "sha256", "sha512",
               "checksum", ".sig", ".asc", ".minisig", ".yml", ".yaml", ".json", ".txt")
 MOBILE_WORDS = ("android", ".apk", "ios", ".ipa", ".aab")
 LINUX_EXT = (".appimage", ".deb", ".rpm", ".flatpak", ".flatpakref", ".snap", ".pkg.tar.zst")
@@ -451,6 +451,29 @@ def integrity_files(names):
         "signatures": any(n.endswith((".asc", ".sig", ".minisig", ".sigstore", ".pem", ".sigstore.json", ".intoto.jsonl")) for n in low),
         "sbom": any(re.search(r"sbom|spdx|cyclonedx", n) for n in low),
     }
+
+
+def prepare_release(rel):
+    """Filter cached assets and match SHA-256 values to exact release filenames."""
+    files = [f for f in rel.get("files") or [] if classify(f)]
+    names = {f["name"] for f in files}
+    matches = collections.defaultdict(set)
+    for line in (rel.get("notes") or "").splitlines():
+        # Recognize the explicit "filename: SHA-256" form, not arbitrary hashes.
+        m = re.fullmatch(r"(.+?):\s*([0-9a-fA-F]{64})", line.strip().strip("`"))
+        if m and m[1].strip().strip("`") in names:
+            matches[m[1].strip().strip("`")].add(m[2].lower())
+    for f in files:
+        hashes = matches.get(f["name"], ())
+        if len(hashes) == 1:
+            f["sha256"] = next(iter(hashes))
+            f["sha256_source"] = "release_notes"
+        else:
+            f.pop("sha256", None)
+            f.pop("sha256_source", None)
+    integrity = rel["integrity"] = rel.get("integrity") or {}
+    integrity["checksums"] = bool(integrity.get("checksums") or any(f.get("sha256") for f in files))
+    rel["files"] = files
 
 
 # ---------------------------------------------------------------- enrich
@@ -995,7 +1018,7 @@ def trust(repo):
         ri += 4
     if integ.get("checksums"):
         ri += 4
-        pros.append("Publishes checksums so you can verify the files")
+        pros.append("Checksum evidence found in release notes or attachments")
     if integ.get("signatures"):
         ri += 4
         pros.append("Release files are cryptographically signed")
@@ -1006,7 +1029,7 @@ def trust(repo):
         ri = max(0, ri - 4)
         cons.append("macOS Gatekeeper rejects this app (not notarized by Apple); you'll need to approve it manually")
     if not integ.get("checksums") and not integ.get("signatures") and rel.get("files"):
-        cons.append("No checksums or signatures published: you can't verify the download")
+        cons.append("OpenShelf didn't find checksums or signatures in the release data it checked")
     integrity = min(15, ri)
 
     # 5. Transparency (0-15)
@@ -1188,8 +1211,10 @@ def build():
         if slug in used:
             slug = slugify(m["full_name"])
         used.add(slug)
-        score, level, parts, pros, cons = trust(repo)
         rel = d.get("release") or {}
+        if rel:
+            prepare_release(rel)
+        score, level, parts, pros, cons = trust(repo)
         files = rel.get("files") or []
         order = {"windows": 0, "mac": 1, "linux": 2}
         plats = sorted({f["os"] for f in files} | ({"mac"} if "brew" in srcs else set()) | ({"windows"} if "scoop" in srcs else set()) | ({"linux"} if "flathub" in srcs else set()), key=order.get)
