@@ -193,13 +193,14 @@ async function render(path) {
   if (path === "/" || path === "") {
     const top = byStars(apps).slice(0, 60);
     return page({
-      title: "OpenShelf: open-source apps for Windows, Mac and Linux, checked before you download",
-      desc: `${nf.format(apps.length)} free, open-source desktop apps from GitHub. Every app has a trust score, reviews, and a direct download from the official release.`,
+      title: "OpenShelf | Open-Source Desktop App Directory",
+      desc: "OpenShelf is a free directory of open-source apps for Windows, macOS, and Linux. Compare public project signals and follow links to upstream downloads.",
       path: "/",
       ld: [{ "@context": "https://schema.org", "@type": "WebSite", name: "OpenShelf", url: SITE + "/", potentialAction: { "@type": "SearchAction", target: SITE + "/browse?q={search_term_string}", "query-input": "required name=search_term_string" } },
         { "@context": "https://schema.org", "@type": "Organization", name: "OpenShelf", url: SITE + "/", logo: SITE + "/og.png" }],
-      body: `${nav}<h1>Every open-source app, checked before you download.</h1>
-        <p>OpenShelf finds free, open-source apps for Windows, Mac and Linux across GitHub, scores how trustworthy each one is, and links you straight to the official download. ${nf.format(apps.length)} apps, updated automatically.</p>
+      body: `${nav}<h1>OpenShelf: open-source desktop app directory</h1>
+        <p>OpenShelf is a free directory for finding open-source desktop apps for Windows, macOS, and Linux. It shows public release and maintenance signals and links to the original projects for downloads. These signals are not a security audit.</p>
+        <p>Browse ${nf.format(apps.length)} apps, or <a href="/about">learn what OpenShelf does</a>.</p>
         <h2>Categories</h2><ul>${C.meta.categories.filter((c) => c.count).map((c) => `<li><a href="/category/${c.id}">${esc(c.name)}</a> (${apps.filter((a) => a.cat === c.id).length} apps)</li>`).join("")}</ul>
         <h2>Collections</h2><ul>${COLLECTIONS.map(([id, t, d]) => `<li><a href="/collection/${id}">${esc(t)}</a>: ${esc(d)}</li>`).join("")}</ul>
         <h2>Popular apps</h2><ul>${top.map(appLink).join("")}</ul>`,
@@ -309,8 +310,8 @@ async function render(path) {
       body: `${nav}<h1>A trust score is evidence, not a guarantee.</h1><p>Anyone can publish code on GitHub, including malware. OpenShelf collects public evidence about each project and turns it into a score from 0 to 100: community (25 points), maintenance (25), security practices from the OpenSSF Scorecard (20), release integrity (15) and transparency (15).</p><p>Levels: High trust 75+, Good 60+, Use caution 42+, Low trust below 42.</p>` });
   }
   if (path === "/about") {
-    return page({ title: "About OpenShelf", desc: "OpenShelf is a free app store for open-source software. A crawler finds apps on GitHub, Homebrew and Scoop and scores how trustworthy each one is.", path,
-      body: `${nav}<h1>An app store for open-source software.</h1><p>OpenShelf lists ${nf.format(apps.length)} open-source apps. Downloads always come from each project's own GitHub releases; OpenShelf never hosts or changes files.</p>` });
+    return page({ title: "About OpenShelf", desc: "What OpenShelf is: a free directory for discovering open-source desktop apps and finding their original releases.", path,
+      body: `${nav}<h1>What is OpenShelf?</h1><p>OpenShelf is a free directory for finding open-source desktop apps for Windows, macOS, and Linux. It shows public release and maintenance signals and links to the original projects for downloads.</p><h2>Is OpenShelf an open-source marketplace?</h2><p>It is a directory rather than a transactional marketplace: OpenShelf does not sell apps, host installers, or audit their security. <a href="/browse">Browse the catalog</a> or read <a href="/trust">how app scores work</a>.</p>` });
   }
   if ((m = path.match(/^\/compare\/([a-z0-9-]+(?:--[a-z0-9-]+){1,2})$/))) {
     const list = m[1].split("--").map((id) => C.byId.get(id)).filter(Boolean);

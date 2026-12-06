@@ -336,19 +336,18 @@ function viewHome() {
   const floatApps = [...list].filter((a) => a.released && a.icon && a.level === "high").sort((a, b) => new Date(b.released) - new Date(a.released)).slice(0, 5);
   const fpos = [[2, 4, -4], [44, 0, 3], [8, 29, 2], [48, 33, -3], [14, 57, -2]];
   const cols = COLLECTIONS.map((c) => ({ ...c, apps: list.filter(c.test) })).filter((c) => c.apps.length >= 3).slice(0, 6);
-  const osLabel = S.os === "all" ? "Windows and Mac" : OSNAME[S.os];
 
   $("#view").innerHTML = `
   <section class="hero">
     <div class="mosaic" aria-hidden="true">${mosaic.map((a) => `<a href="#app-${a.id}" tabindex="-1" title="${esc(a.name)}">${S.icons[a.icon] ? `<img alt="" src="${S.icons[a.icon]}">` : `<span data-icon="${esc(a.icon)}" class="ico" style="width:100%;height:100%;background:none;color:var(--faint)">${esc(a.name[0])}</span>`}</a>`).join("")}</div>
     <div class="hero-card">
       <div class="mark">${MARK(46)}</div>
-      <h1>Every open-source app,<br><em>checked</em> before you download.</h1>
-      <p class="lede">OpenShelf finds free, open-source apps for ${esc(osLabel)} across GitHub, scores how trustworthy each one is, and links you straight to the official download.</p>
+      <h1>OpenShelf: open-source<br><em>desktop apps.</em></h1>
+      <p class="lede">Find open-source desktop apps for Windows, macOS, and Linux. See release and maintenance signals, then follow links to the original projects for downloads.</p>
       <button class="hsearch" data-open-pal>${svg(SEARCH, 18)}<span class="ph">Search ${nf.format(list.length)} apps, or try “alternative to Notion”</span><kbd>/</kbd></button>
       <div class="quick">${["password manager", "screen recorder", "video player", "notes", "clipboard", "pdf", "window manager"].map((t) => `<button class="chip" data-quick="${t}">${t}</button>`).join("")}</div>
       <div class="hero-actions"><a class="btn btn-dark" href="#browse">Browse all apps</a><a class="btn btn-line" href="#trust">How trust works</a></div>
-      <div class="hero-foot">Free and open source. ${nf.format(counts.high + counts.good)} apps rated High or Good. Updated ${ago(S.meta.generated)}.</div>
+      <div class="hero-foot">Free to browse. ${nf.format(counts.high + counts.good)} apps rated High or Good. Updated ${ago(S.meta.generated)}.</div>
     </div>
     <a class="btn btn-line btn-sm learn-more" href="#meet">Learn more ${svg("m6 9 6 6 6-6", 14)}</a>
   </section>
@@ -1132,13 +1131,15 @@ function viewAbout() {
   const m = S.meta;
   $("#view").innerHTML = `<div class="wrap prose">
     <div class="eyebrow">about</div>
-    <h1>An app store for <i>open-source</i> software.</h1>
-    <p>OpenShelf lists ${nf.format(m.count)} open-source apps for Windows and Mac. A crawler finds them automatically and refreshes the catalog, so new releases and new projects show up without anyone adding them by hand.</p>
+    <h1>What is OpenShelf?</h1>
+    <p>OpenShelf is a free directory for finding open-source desktop apps for Windows, macOS, and Linux. It shows public release and maintenance signals and links to the original projects for downloads.</p>
+    <h2>Is OpenShelf a marketplace?</h2>
+    <p>OpenShelf helps you discover apps. It does not sell them, host installers, or audit their security.</p>
     <h2>How apps get in</h2>
     <ol>
       <li>The crawler collects candidates from the Homebrew cask catalog (${nf.format(m.sources.brew)} apps here), Scoop's Extras bucket (${nf.format(m.sources.scoop)}) and GitHub topic searches (${nf.format(m.sources.search)}).</li>
       <li>It keeps only projects with an open-source license and at least 150 stars, and drops forks, fonts, libraries and download-only mirrors of closed apps.</li>
-      <li>It reads each project's latest releases and keeps the ones with Windows or Mac files, or a Homebrew or Scoop install command.</li>
+      <li>It checks projects for desktop releases or supported package-manager listings.</li>
       <li>It fetches the README, screenshots and security reports, then computes the trust score.</li>
     </ol>
     <h2>Downloads</h2>
