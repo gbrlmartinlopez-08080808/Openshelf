@@ -747,8 +747,11 @@ def enrich():
             pool.append(r)
     todo = [r for r in pool if r not in DETAIL or (days_since(DETAIL[r].get("fetched")) or 99) > STALE_DAYS
             or "versions" not in DETAIL[r]]
-    # brand-new apps first, then the ones checked longest ago
-    todo.sort(key=lambda r: (r in DETAIL, DETAIL.get(r, {}).get("fetched") or ""))
+    # brand-new apps first, then apps with no version history yet (most popular first),
+    # then the ones checked longest ago
+    todo.sort(key=lambda r: (r in DETAIL, "versions" in DETAIL.get(r, {}),
+                             -(META[r].get("stars") or 0) if "versions" not in DETAIL.get(r, {}) else 0,
+                             DETAIL.get(r, {}).get("fetched") or ""))
     log(f"enrich: {len(pool)} open-source candidates, {len(todo)} to refresh")
     n = 0
 
