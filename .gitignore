@@ -2,3 +2,4 @@ crawler/.cache/
 dist/
 __pycache__/
 site/data/
+pages/
