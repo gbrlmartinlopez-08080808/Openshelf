@@ -1,18 +1,36 @@
 name: Update catalog
 
-# Every day: discover new open-source apps (Homebrew, Scoop, Flathub, curated lists,
-# GitHub topics, suggestions from the site), refresh releases, icons and trust
-# scores, record stars for "trending", then publish the data to the gh-pages
-# branch, which GitHub Pages serves for free. The live site
-# (openshelf-apps.vercel.app) reads it from there.
+# Runs every day, unattended and free (public repo: unlimited Actions minutes,
+# free GitHub Pages hosting, no secrets needed):
+#   * finds new open-source apps (Homebrew, Scoop, Flathub, curated lists,
+#     GitHub topics, suggestions from the site); every 3 days it also runs a
+#     wide sweep over ~200 more topics and recently created repos
+#   * refreshes releases, version history, icons and trust scores
+#   * writes updates.json (new apps, new versions, new kinds of apps per run)
+#   * publishes the data to the gh-pages branch, which the live site
+#     (openshelf-apps.vercel.app) reads within ~30 minutes
 #
-# Free: public repos get unlimited Actions minutes and free Pages hosting.
-# No secrets needed. gh-pages is replaced by a single commit each run, so the
-# repository does not grow day after day.
+# Built to keep working without maintenance:
+#   * every stage has a time budget, and a failing source or stage is skipped,
+#     so the catalog is always rebuilt and published
+#   * crawl state is saved even when a step fails, so runs never start over
+#   * README text that looks like a credential is blanked, and a push that
+#     GitHub's secret scanning still rejects is retried without those files
+#   * a small heartbeat commit every ~5 weeks stops GitHub from switching the
+#     daily schedule off after 60 days without repository activity
 on:
   schedule:
     - cron: "17 4 * * *"
+  # a change to the crawler starts a run right away instead of waiting for the next day
+  push:
+    branches: [main]
+    paths: ["crawler/*.py", "crawler/*.json", ".github/workflows/update.yml"]
   workflow_dispatch:
+    inputs:
+      sweep:
+        description: "Run the wide discovery sweep now"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -24,45 +42,65 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 340
+    timeout-minutes: 345
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: pip install requests==2.32.3 pillow==11.0.0 cairosvg==2.7.1
-      # The cache keeps crawl state and star history between runs (only stale apps are re-fetched).
+
+      # Crawl state and star/version history between runs (only stale apps are re-fetched).
       - id: cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: crawler/.cache
           key: crawler-${{ github.run_id }}
           restore-keys: crawler-
-      # First run ever (or after the cache expires): start from the crawl state in seed/.
+      # First run ever (or if the cache was evicted): start from the snapshot in seed/.
       - name: Restore seed crawl state
         if: steps.cache.outputs.cache-matched-key == ''
         run: |
           if ls seed/cache.tgz.part-* >/dev/null 2>&1; then
             cat seed/cache.tgz.part-* | tar -xz -C crawler
           fi
+
       - name: Crawl
         env:
           CRAWLER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 crawler/crawl.py all
+          RUN_BUDGET_MIN: "270"
+          FORCE_SWEEP: ${{ inputs.sweep && '1' || '0' }}
+        run: python3 -W ignore crawler/crawl.py all
+
+      - name: Save crawl state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: crawler/.cache
+          key: crawler-${{ github.run_id }}
+
       - name: Bundle page and code
         run: python3 crawler/build_shell.py
+
       - name: Publish data to gh-pages
-        run: |
-          mkdir -p pages && cp -r site/data pages/data
-          printf '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=https://openshelf-apps.vercel.app/"><title>OpenShelf</title>' > pages/index.html
-          touch pages/.nojekyll
-          cd pages
-          git init -q -b gh-pages
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -q -m "Catalog update $(date -u +%F)"
-          git push -q --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" gh-pages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 crawler/publish.py
+
       - name: Notify search engines (IndexNow)
         continue-on-error: true
         run: python3 crawler/indexnow.py
+
+      - name: Keep the daily schedule alive
+        if: always()
+        continue-on-error: true
+        run: |
+          last=$(git log -1 --format=%ct)
+          if [ $(( $(date +%s) - last )) -gt $(( 35 * 86400 )) ]; then
+            date -u +"%F %T UTC" > .github/heartbeat
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .github/heartbeat
+            git commit -q -m "Heartbeat: keep the daily catalog update scheduled"
+            git push -q origin HEAD:main
+          fi

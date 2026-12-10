@@ -5,20 +5,25 @@
 ## How it works
 
 ```
-Homebrew casks ─┐
-Scoop Extras   ─┼─> discover ─> repo details ─> releases, README, ─> screenshots ─> site/data/*.json
-GitHub topics  ─┘   (candidates)  (GitHub search)   Scorecard, contributors   & icons     (static files)
+Homebrew, Scoop, Flathub ─┐
+GitHub topics & sweeps   ─┼─> discover ─> repo details ─> releases, versions, ─> icons & ─> site/data/*.json
+curated lists, known apps ┘   (candidates)  (GitHub search)   README, Scorecard     screenshots  (static files)
 ```
 
 | Stage | Source | Notes |
 |---|---|---|
-| discover | formulae.brew.sh, ScoopInstaller/Extras, GitHub search | about 4,800 candidate repos |
+| discover | formulae.brew.sh, Scoop buckets, Flathub, awesome lists, GitHub topic search, suggestions from the site, `crawler/known_apps.json` | every 3 days (`SWEEP_DAYS`) a wide sweep adds ~200 more topics, phrases and recently created repos |
 | meta | GitHub search API (10 repos per query) | stars, license, topics, archived, dates |
-| enrich | ungh.cc (GitHub mirror), raw.githubusercontent.com, api.securityscorecards.dev, repos.ecosyste.ms | releases and files, README, OpenSSF Scorecard, contributor count |
+| enrich | ungh.cc (GitHub mirror), raw.githubusercontent.com, api.securityscorecards.dev, repos.ecosyste.ms | releases and files, the last 8 versions with release notes, README, OpenSSF Scorecard, contributor count. New apps first, then the longest-unchecked |
 | images | README images, GitHub avatars | resized to WebP, packed into JSON bundles |
-| build | — | `site/data/catalog.json`, `apps/N.json`, `thumbs/N.json`, `icons.json` |
+| build | — | `site/data/catalog.json`, `apps/N.json`, `thumbs/N.json`, `icons.json`, `updates.json` (new apps, new versions and new kinds of apps per run), `status.json` |
 
-Only repos with an open-source license and at least 150 stars are kept. Forks and download-only mirrors of closed apps are dropped. Each stage caches its results in `crawler/.cache`, so a daily run only refreshes apps older than `STALE_DAYS` (3 by default).
+Curated data, edit freely (a push starts a crawl):
+
+- `crawler/known_apps.json`: famous open-source apps whose releases are not on GitHub (GIMP, LibreOffice, VLC, Firefox…), with their GitHub mirror, package ids and official download page. They skip the star and license checks.
+- `crawler/alternatives.json`: paid apps (Photoshop, Notion, Microsoft Office…) and the open-source apps people use instead. Powers "alternatives to X" in search and the `/alternatives/<name>` pages; hand-picked apps are listed first.
+
+Only repos with an open-source license and at least 50 stars are kept. Forks and download-only mirrors of closed apps are dropped. Each stage caches its results in `crawler/.cache`, so a daily run only refreshes apps older than `STALE_DAYS` (3 by default).
 
 ## Trust score (0 to 100)
 
@@ -47,10 +52,12 @@ Every public address is rendered by `render.js` as complete HTML with its own ti
 |---|---|
 | `/app/<id>`, `/category/<id>`, `/collection/<id>`, `/alternatives/<name>` | Indexable pages (about 1,580) |
 | `/browse`, `/collections`, `/trust`, `/about`, `/compare/<a>--<b>` | Other views (compare pages are `noindex`) |
+| `/updates` | What's new: new apps, new versions with release notes, new kinds of apps, per day |
+| `/saved` | Apps saved in this browser (no account), with their new versions; `/saved?ids=a,b` shares a list |
 | `/sitemap.xml`, `/feed.xml`, `/robots.txt` | Sitemap, RSS of new releases, crawler rules |
 | `/og.png`, `/icon/<id>.webp` | Social preview image, app icons |
 
-Design and code changes to `site/` ship with the next daily run (or run the workflow by hand from the Actions tab). Changes under `hosting/` deploy to Vercel automatically when pushed to `main`. Optional Vercel environment variables: `GOOGLE_SITE_VERIFICATION`, `BING_SITE_VERIFICATION` (meta tag values) and `GOOGLE_VERIFICATION_FILE`. For search engine setup, see [the browser setup guide](../BROWSER_SETUP_PROMPT.md). Indexing is not guaranteed.
+Design and code changes to `site/index.html` or `site/app.js` go live about a minute after they are pushed to `main` (`.github/workflows/site.yml` replaces `shell.json` on `gh-pages`). Changes under `hosting/` deploy to Vercel automatically when pushed to `main`. Optional Vercel environment variables: `GOOGLE_SITE_VERIFICATION`, `BING_SITE_VERIFICATION` (meta tag values) and `GOOGLE_VERIFICATION_FILE`. For search engine setup, see [the browser setup guide](../BROWSER_SETUP_PROMPT.md). Indexing is not guaranteed.
 
 ## Run it locally
 
@@ -62,11 +69,19 @@ python3 crawler/package.py dist
 python3 -m http.server -d dist 8000
 ```
 
-Settings, all optional environment variables: `MAX_APPS` (1500), `MIN_STARS` (150), `STALE_DAYS` (3), `CRAWLER_TOKEN` (a GitHub token, raises search limits).
+Settings, all optional environment variables: `MAX_APPS` (12000), `MIN_STARS` (50), `STALE_DAYS` (3), `SWEEP_DAYS` (3), `FORCE_SWEEP=1`, `RUN_BUDGET_MIN` (270), `CRAWLER_TOKEN` (a GitHub token, raises search limits).
 
 ## Daily updates (free)
 
-`.github/workflows/update.yml` runs every day at 04:17 UTC, or on demand from the Actions tab. It crawls for new and updated apps, rebuilds the data, replaces the `gh-pages` branch with it (one commit, so the repository does not grow) and notifies search engines through IndexNow. The live site picks up the new data within about 30 minutes. No secrets are needed. Crawl state is kept in the Actions cache; `seed/` holds a snapshot used when that cache is empty.
+`.github/workflows/update.yml` runs every day at 04:17 UTC, whenever the crawler changes on `main`, or on demand from the Actions tab (tick "Run the wide discovery sweep now" to force a sweep). It crawls for new and updated apps, rebuilds the data, replaces the `gh-pages` branch with it (one commit, so the repository does not grow) and notifies search engines through IndexNow. The live site picks up the new data within about 30 minutes. No secrets are needed.
+
+It is built to run unattended:
+
+- Each stage has a time budget (`RUN_BUDGET_MIN`), and a stage or source that fails is skipped, so the catalog is always rebuilt and published. Work that didn't fit continues on the next run.
+- Crawl state (the Actions cache) is saved even when a step fails. `seed/` holds a snapshot used if the cache is ever evicted, and `updates.json` history then continues from the published copy.
+- Text in READMEs and release notes that looks like a credential is blanked. If GitHub's secret scanning still rejects the push, `crawler/publish.py` removes the text from the flagged files and retries.
+- GitHub turns off scheduled workflows after 60 days without commits. The last step commits `.github/heartbeat` once every 35 days to prevent that.
+- GitHub emails the repository owner if a run fails. `data/status.json` on the live data shows the last run, its length and any skipped stages.
 
 ## Removing OpenShelf from the Supabase project
 

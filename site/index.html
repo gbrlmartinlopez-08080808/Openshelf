@@ -84,6 +84,10 @@ h1, h2, h3 { margin: 0; text-wrap: balance; }
 .nav-pill .os button { padding: 5px 10px; font-size: 12px; }
 .nav-pill .os button[aria-pressed="true"] { background: var(--pill); color: var(--pill-ink); }
 .nav-sep { width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
+.nav-pill .saved-link { position: relative; }
+.nbadge { min-width: 17px; height: 17px; padding: 0 5px; border-radius: 999px; background: var(--surface-2); color: var(--ink); font: 600 10.5px var(--f-body); display: inline-flex; align-items: center; justify-content: center; }
+.nbadge.hot { background: #e2473b; color: #fff; }
+@media (max-width: 1060px) { .nav-pill .saved-link .lbl { display: none; } }
 @media (max-width: 900px) { .nav-pill .nav-links { display: none; } .nav-pill .search-btn { min-width: 0; } .nav-pill .search-btn .lbl { display: none; } .nav-pill .search-btn kbd { display: none; } }
 @media (max-width: 420px) { .nav-pill .os button { padding: 5px 7px; } .nav-pill .brand span { display: none; } }
 
@@ -459,6 +463,70 @@ footer a { text-decoration: none; } footer a:hover { color: var(--ink); }
 .skel { background: linear-gradient(90deg, var(--surface-2), var(--surface), var(--surface-2)); background-size: 200% 100%; animation: sh 1.4s infinite; border-radius: 14px; height: 64px; }
 @keyframes sh { to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
+
+/* ---------- search notes, saved, what's new, versions ---------- */
+.search-note { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 11px 14px; margin: 0 0 16px; font-size: 14px; box-shadow: var(--shadow-s); }
+.search-note > span { flex: 1 1 260px; min-width: 0; }
+.search-note .chip { color: var(--ink); }
+.save { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 999px; border: 0; background: var(--surface-2); color: var(--muted); padding: 0; }
+.save:hover { color: #e2473b; }
+.save[aria-pressed="true"], .save-big[aria-pressed="true"] { color: #e2473b; }
+.save-big[aria-pressed="true"] { border-color: #e2473b55; }
+.badge-new { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; background: #e2473b; color: #fff; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.saved-chip { color: #e2473b; }
+.v-old { color: var(--faint); text-decoration: line-through; text-decoration-color: var(--line-strong); }
+.v-new { color: var(--t-high); font-weight: 600; }
+.whatsnew .wn-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 4px 0 16px; }
+.wn-stat { display: flex; flex-direction: column; gap: 2px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; text-decoration: none; box-shadow: var(--shadow-s); }
+.wn-stat b { font: 400 30px/1.05 var(--f-serif); letter-spacing: -0.04em; }
+.wn-stat span { font-size: 13px; color: var(--muted); }
+.wn-stat:hover { border-color: var(--line-strong); }
+.wn-kinds { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; margin: 0 0 18px; }
+.wn-kinds .eyebrow { margin-right: 4px; }
+.chip.kind { color: var(--ink); cursor: pointer; }
+.wn-h { font: 400 19px var(--f-serif); letter-spacing: -0.03em; margin: 22px 0 12px; }
+.rows.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 8px 14px; }
+.upd-filter { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; }
+.upd-filter .chip { cursor: pointer; font-size: 13px; padding: 5px 12px; }
+.upd-filter .chip[aria-pressed="true"] { background: var(--pill); color: var(--pill-ink); border-color: var(--pill); }
+.upd-day { padding: 26px 0 8px; border-top: 1px solid var(--line); margin-top: 22px; }
+.upd-day-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.upd-day-head h2 { font: 400 clamp(22px, 2.6vw, 28px) var(--f-serif); letter-spacing: -0.04em; }
+.upd-list { display: flex; flex-direction: column; gap: 8px; }
+.upd-item { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
+.upd-item > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 10px; padding: 8px 12px; flex-wrap: wrap; }
+.upd-item > summary::-webkit-details-marker { display: none; }
+.upd-item > summary .row { flex: 1 1 280px; border: 0; padding: 0; background: none; box-shadow: none; min-width: 0; }
+.upd-item .what { margin-left: auto; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.upd-item .what::after { content: " ▾"; }
+.upd-item[open] .what::after { content: " ▴"; }
+.upd-item .notes { padding: 4px 16px 16px; border-top: 1px solid var(--line); max-height: 520px; overflow: auto; }
+.ver-notes + .ver-notes { margin-top: 14px; padding-top: 14px; border-top: 1px dashed var(--line); }
+.more-apps { margin-top: 12px; } .more-apps > summary { cursor: pointer; font-size: 13.5px; color: var(--muted); margin-bottom: 12px; }
+.saved-list { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; }
+.saved-item { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 14px; box-shadow: var(--shadow-s); }
+.saved-item.fresh { border-color: #e2473b66; }
+.saved-item .upd-item { margin-top: 12px; }
+.saved-top .ico { width: 48px; height: 48px; border-radius: 13px; flex: none; }
+.saved-top .ico img { width: 100%; height: 100%; border-radius: inherit; }
+.saved-top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.saved-top > div:nth-child(2) { flex: 1 1 200px; }
+.saved-name { font-weight: 600; font-size: 16px; text-decoration: none; }
+.saved-meta { font-size: 13px; margin-top: 2px; }
+.saved-acts { display: flex; align-items: center; gap: 8px; }
+.ver-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.timeline { display: flex; flex-direction: column; gap: 8px; }
+.ver { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
+.ver > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 10px; padding: 12px 14px; flex-wrap: wrap; }
+.ver > summary::-webkit-details-marker { display: none; }
+.ver .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--line-strong); flex: none; }
+.ver .dot.now { background: var(--t-high); } .ver .dot.pre { background: var(--t-caution); }
+.ver-tag { font-weight: 600; font-size: 14px; }
+.ver-name { color: var(--muted); font-size: 13.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40ch; }
+.ver-date { margin-left: auto; font-size: 12.5px; }
+.ver > .md { padding: 0 16px 16px; border-top: 1px solid var(--line); max-height: 640px; overflow: auto; }
+.ver-seen { list-style: none; padding: 0; margin: 8px 0 0; display: flex; flex-direction: column; gap: 6px; }
+.ver-seen li { display: flex; gap: 12px; font-size: 14px; }
 </style>
 
 <nav class="nav" aria-label="Main">
@@ -469,9 +537,11 @@ footer a { text-decoration: none; } footer a:hover { color: var(--ink); }
     </a>
     <span class="nav-sep nav-links"></span>
     <a class="nav-links" href="#browse" data-nav="browse">Browse</a>
+    <a class="nav-links" href="#updates" data-nav="updates">What's new</a>
     <a class="nav-links" href="#collections" data-nav="collections">Collections</a>
     <a class="nav-links" href="#trust" data-nav="trust">Trust</a>
     <a class="nav-links" href="#about" data-nav="about">About</a>
+    <a class="saved-link" href="#saved" data-nav="saved" aria-label="Saved apps" title="Saved apps"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg><span class="lbl">Saved</span><span class="nbadge" id="saved-n" hidden></span></a>
     <button class="search-btn" id="open-pal" aria-label="Search apps"><span style="display:inline-flex;gap:8px;align-items:center"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span class="lbl">Search apps</span></span><kbd>/</kbd></button>
     <span class="os" role="group" aria-label="Platform">
       <button data-os="all" aria-pressed="false">All</button>
@@ -487,7 +557,7 @@ footer a { text-decoration: none; } footer a:hover { color: var(--ink); }
 <footer>
   <div class="wrap">
     <div><div class="big">Open source,<br>checked for you.</div><div id="foot-updated">OpenShelf lists open-source apps found on GitHub.</div></div>
-    <div><h5>Explore</h5><ul><li><a href="#browse">All apps</a></li><li><a href="#col-trending">Trending</a></li><li><a href="#col-added">New on OpenShelf</a></li><li><a href="#collections">Collections</a></li><li><a href="#submit">Suggest an app</a></li><li><a href="#cat-security">Security &amp; privacy</a></li><li><a href="#cat-media">Video &amp; audio</a></li></ul></div>
+    <div><h5>Explore</h5><ul><li><a href="#browse">All apps</a></li><li><a href="#col-trending">Trending</a></li><li><a href="#updates">What's new</a></li><li><a href="#saved">Saved apps</a></li><li><a href="#collections">Collections</a></li><li><a href="#submit">Suggest an app</a></li><li><a href="#cat-security">Security &amp; privacy</a></li><li><a href="#cat-media">Video &amp; audio</a></li></ul></div>
     <div><h5>Trust</h5><ul><li><a href="#trust">How scores work</a></li><li><a href="#trust">Before you install</a></li><li><a href="#about">Data sources</a></li></ul></div>
     <div><h5>Project</h5><ul><li><a href="#about">About OpenShelf</a></li><li><a href="https://github.com/ossf/scorecard" target="_blank" rel="noopener">OpenSSF Scorecard</a></li><li><a href="https://formulae.brew.sh" target="_blank" rel="noopener">Homebrew</a></li><li><a href="https://scoop.sh" target="_blank" rel="noopener">Scoop</a></li></ul></div>
   </div>

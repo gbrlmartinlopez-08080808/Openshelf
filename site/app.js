@@ -80,6 +80,7 @@ const COLLECTIONS = [
 
 /* ---------- formatting ---------- */
 const nf = new Intl.NumberFormat("en");
+const CMDLABEL = { brew: "Mac · Homebrew", scoop: "Windows · Scoop", flathub: "Linux · Flathub" };
 const days = (iso) => (Date.now() - new Date(iso).getTime()) / 864e5;
 function compact(n) {
   if (n == null) return "–";
@@ -122,7 +123,7 @@ async function boot() {
     for (const a of S.apps) {
       a._s = (a.name + " " + a.repo + " " + a.desc + " " + (a.topics || []).join(" ")).toLowerCase();
       a._alt = altNames(a);
-      for (const n of a._alt) { const k = slug(n); if (!S.alts.has(k)) S.alts.set(k, { name: n, apps: [] }); S.alts.get(k).apps.push(a); }
+      for (const n of a._alt) { const k = slug(n); if (!k) continue; if (!S.alts.has(k)) S.alts.set(k, { name: n, apps: [] }); S.alts.get(k).apps.push(a); }
       S.byId.set(a.id, a);
     }
     $("#foot-updated").textContent = `${nf.format(S.apps.length)} open-source apps found on GitHub. Catalog updated ${ago(S.meta.generated)}.`;
@@ -134,6 +135,8 @@ async function boot() {
   S.compare = store.get("cmp", []).filter((id) => S.byId.has(id)).slice(0, 3);
   const q0 = new URLSearchParams(location.search).get("q");    // /browse?q=... from search engines
   if (q0) S.q = q0.slice(0, 80);
+  loadUpdates().then(() => { fillWhatsNew(); sinceLastVisit(); if (currentKey() === "updates") viewUpdates(); });
+  savedUI();
   route(); renderTray();
   getJSON("mosaic.json").then((m) => { Object.assign(S.icons, m); paintIcons(); }).catch(() => {});
 
@@ -144,6 +147,7 @@ async function boot() {
 const ALT_FIX = { "1password": "1Password", macos: "macOS", ios: "iOS", chatgpt: "ChatGPT", vscode: "VS Code", "vs code": "VS Code", onedrive: "OneDrive", airdrop: "AirDrop", youtube: "YouTube", obs: "OBS", imovie: "iMovie", itunes: "iTunes", teamviewer: "TeamViewer", anydesk: "AnyDesk", lastpass: "LastPass", "google drive": "Google Drive", "google keep": "Google Keep", "ms paint": "MS Paint", winrar: "WinRAR", powertoys: "PowerToys" };
 function altNames(a) {
   const out = new Map();
+  for (const n of a.alt || []) out.set(n.toLowerCase(), n);     // curated by the crawler
   const add = (n) => {
     n = n.trim().replace(/^(the|an?)\s+/i, "").replace(/[\s.,]+$/, "");
     if (!n || n.length < 2 || n.length > 22 || /^(open|free|self|modern|simple|cross|local|privacy|lightweight|desktop|native|better|fast|minimal|beautiful|another|great|your|any|most|all|other)/i.test(n)) return;
@@ -156,7 +160,7 @@ function altNames(a) {
   let m; while ((m = re.exec(a.desc || ""))) add(m[1]);
   const re2 = /\b([A-Z][\w.+]{1,18}) alternative\b/g;
   while ((m = re2.exec(a.desc || ""))) add(m[1]);
-  return [...out.values()].slice(0, 4);
+  return [...out.values()].slice(0, 6);
 }
 
 function ensureThumbs(b) {
@@ -169,6 +173,69 @@ function shard(n) {
   return S.shards[n];
 }
 async function detail(a) { try { return (await shard(a.shard))[a.id] || null; } catch { return null; } }
+
+/* updates.json: one entry per crawler run with new apps, new versions and new kinds of apps.
+ * Before the first run that writes it, the same picture is built from the catalog itself. */
+function loadUpdates() {
+  if (!S.updReq) S.updReq = getJSON("updates.json").then((u) => (S.updates = u)).catch(() => (S.updates = { runs: [] }));
+  return S.updReq;
+}
+function recentChanges(sinceISO, maxDays = 14) {
+  const since = sinceISO || new Date(Date.now() - maxDays * 864e5).toISOString().slice(0, 10);
+  const runs = (S.updates?.runs || []).filter((r) => r.date >= since.slice(0, 10));
+  const added = new Map(), updated = new Map(), kinds = new Map();
+  for (const r of runs) {
+    for (const id of r.added || []) { const a = S.byId.get(id); if (a && !added.has(id)) added.set(id, { a, date: r.date }); }
+    for (const u of r.updated || []) { const a = S.byId.get(u.id); if (a && !updated.has(u.id)) updated.set(u.id, { a, ...u, seen: r.date }); }
+    for (const k of r.kinds || []) kinds.set(k.topic, (kinds.get(k.topic) || 0) + k.count);
+  }
+  // releases the crawler saw by date (covers apps whose previous version predates the first run)
+  for (const a of S.apps) {
+    if (!S.updates?.runs?.length && a.added && a.added >= since.slice(0, 10) && !added.has(a.id)) added.set(a.id, { a, date: a.added });
+    if (a.released && a.version && a.released.slice(0, 10) >= since.slice(0, 10) && !updated.has(a.id) && !added.has(a.id))
+      updated.set(a.id, { a, id: a.id, to: a.version, date: a.released, seen: a.released.slice(0, 10) });
+  }
+  const up = [...updated.values()].filter((u) => u.a.level !== "low")
+    .sort((x, y) => (y.seen || "").localeCompare(x.seen || "") || y.a.stars - x.a.stars);
+  return { added: [...added.values()].sort((x, y) => y.date.localeCompare(x.date) || y.a.stars - x.a.stars), updated: up,
+    kinds: [...kinds.entries()].sort((x, y) => y[1] - x[1]), runs };
+}
+
+/* Saved apps live in this browser (localStorage), no account needed. For each one we remember
+ * the version you last saw, so new versions show up with what changed. */
+const Saved = {
+  all() { return store.get("saved", {}); },
+  has(id) { return !!this.all()[id]; },
+  ids() { return Object.keys(this.all()).filter((id) => S.byId.has(id)); },
+  toggle(id) {
+    const s = this.all(), a = S.byId.get(id);
+    if (s[id]) delete s[id]; else s[id] = { at: new Date().toISOString(), seen: a?.version || null };
+    store.set("saved", s); savedUI(); return !!s[id];
+  },
+  add(id) { const s = this.all(), a = S.byId.get(id); if (a && !s[id]) { s[id] = { at: new Date().toISOString(), seen: a.version || null }; store.set("saved", s); } },
+  seen(id) {
+    const s = this.all(), a = S.byId.get(id);
+    if (s[id] && a && s[id].seen !== (a.version || null)) { s[id].prev = s[id].seen; s[id].seen = a.version || null; s[id].seenAt = new Date().toISOString(); store.set("saved", s); savedUI(); }
+  },
+  isFresh(id) { const x = this.all()[id], a = S.byId.get(id); return !!(x && a && a.version && a.version !== x.seen); },
+  fresh() { return this.ids().filter((id) => this.isFresh(id)); },
+};
+const HEART = (on, s = 16) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="${on ? "currentColor" : "none"}" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>`;
+function saveBtn(a, big = false) {
+  const on = Saved.has(a.id);
+  return big ? `<button class="btn btn-line save-big" data-save="${a.id}" aria-pressed="${on}">${HEART(on)}<span>${on ? "Saved" : "Save"}</span></button>`
+    : `<button class="save" data-save="${a.id}" aria-pressed="${on}" aria-label="${on ? "Remove " + esc(a.name) + " from saved" : "Save " + esc(a.name)}" title="${on ? "Saved: you'll see its new versions" : "Save to follow new versions"}">${HEART(on, 15)}</button>`;
+}
+function savedUI() {
+  const n = Saved.ids().length, f = Saved.fresh().length;
+  const b = $("#saved-n");
+  if (b) { b.textContent = f || n || ""; b.hidden = !n; b.classList.toggle("hot", f > 0); b.title = f ? `${f} saved app${f > 1 ? "s have" : " has"} a new version` : `${n} saved`; }
+  $$("[data-save]").forEach((el) => {
+    const on = Saved.has(el.dataset.save);
+    el.setAttribute("aria-pressed", String(on));
+    if (el.classList.contains("save-big")) el.innerHTML = `${HEART(on)}<span>${on ? "Saved" : "Save"}</span>`; else el.innerHTML = HEART(on, 15);
+  });
+}
 
 /* ---------- images ---------- */
 const appColor = (a) => a.color || `hsl(${hue(a.repo)} 50% 48%)`;
@@ -226,33 +293,172 @@ function cardHTML(a) {
     <div class="card-body">
       <div class="card-title">${iconHTML(a)}<div><h3><a href="#app-${a.id}" style="text-decoration:none">${esc(a.name)}</a></h3><div class="by">${esc(a.owner)}</div></div></div>
       <p class="desc">${esc(a.desc)}</p>
-      <div class="card-foot">${trustPill(a)}<span data-rating="${a.id}">${starsHTML(S.reviews.get(a.id))}</span><span class="sp"><span title="GitHub stars">☆ ${compact(a.stars)}</span><button class="get" data-get="${a.id}" aria-label="Get ${esc(a.name)}">Get</button></span></div>
+      <div class="card-foot">${trustPill(a)}<span data-rating="${a.id}">${starsHTML(S.reviews.get(a.id))}</span><span class="sp"><span title="GitHub stars">☆ ${compact(a.stars)}</span>${saveBtn(a)}<button class="get" data-get="${a.id}" aria-label="Get ${esc(a.name)}">Get</button></span></div>
     </div></div>`;
 }
 const gridHTML = (list) => `<div class="grid">${list.map(cardHTML).join("")}</div>`;
 const rowHTML = (a, i) => `<a class="row" href="#app-${a.id}">${i != null ? `<span class="rank">${i + 1}</span>` : ""}${iconHTML(a)}<div><strong>${esc(a.name)}</strong><span class="d">${esc(a.desc)}</span></div>${trustPill(a)}</a>`;
 
-/* ---------- search ---------- */
-function searchApps(q, list) {
-  const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!terms.length) return list;
-  const out = [];
-  for (const a of list) {
-    let score = 0, all = true;
-    const nm = a.name.toLowerCase();
-    for (const t of terms) {
-      if (nm === t) score += 60;
-      else if (nm.startsWith(t)) score += 30;
-      else if (nm.includes(t)) score += 18;
-      else if (a._alt.some((x) => x.toLowerCase().includes(t))) score += 14;
-      else if ((a.topics || []).some((x) => x.includes(t))) score += 10;
-      else if (a._s.includes(t)) score += 6;
-      else { all = false; break; }
-    }
-    if (all) out.push([score + Math.log10((a.stars || 1) + 1) * 3 + a.trust / 25, a]);
+/* ---------- search ----------
+ * Understands "alternatives to Photoshop", "apps like Notion", "free pdf editor for mac",
+ * expands synonyms, tolerates typos, and never comes back empty. */
+const STOP = new Set(("a an the and or of in on with my me i want need looking find show get best good great top nice simple easy free freeware "
+  + "open source opensource open-source foss oss app apps application applications software program programs tool tools utility "
+  + "desktop download downloads install for to that is like similar alternative alternatives replacement replacements instead "
+  + "windows win win10 win11 mac macos osx os linux ubuntu pc computer laptop version").split(" "));
+const OS_WORDS = { windows: "windows", win: "windows", win10: "windows", win11: "windows", pc: "windows", mac: "mac", macos: "mac", osx: "mac", linux: "linux", ubuntu: "linux" };
+const SYN = {
+  photo: ["image", "picture", "raw", "photography"], image: ["photo", "picture", "graphics", "raster"], picture: ["image", "photo"], pic: ["image", "photo"],
+  edit: ["editor", "editing"], editor: ["edit", "editing"], editing: ["editor", "edit"], viewer: ["view", "reader", "preview"], reader: ["viewer", "read"],
+  video: ["movie", "film", "mp4"], movie: ["video", "film"], film: ["video", "movie"], music: ["audio", "song", "mp3", "player"], song: ["music"],
+  audio: ["sound", "music", "voice"], sound: ["audio"], player: ["play", "media"], podcast: ["podcasts"], stream: ["streaming", "live"],
+  note: ["notes", "notebook", "markdown", "notetaking"], notes: ["note", "notebook", "markdown"], notebook: ["notes", "note"], wiki: ["knowledge", "notes"],
+  password: ["passwords", "vault", "keepass", "credential"], vault: ["password"], pdf: ["document", "acrobat"], document: ["pdf", "office", "docs"], doc: ["document"],
+  ebook: ["epub", "book", "reader", "kindle"], book: ["ebook", "epub"], epub: ["ebook"], chat: ["messenger", "messaging", "im"], messenger: ["chat", "messaging"],
+  torrent: ["bittorrent", "p2p"], vpn: ["wireguard", "openvpn"], screenshot: ["capture", "screen", "snip"], capture: ["screenshot", "record"],
+  record: ["recorder", "recording"], recorder: ["record", "recording", "capture"], browser: ["web"], email: ["mail", "inbox"], mail: ["email"],
+  zip: ["archive", "compression", "7z", "rar", "unzip"], rar: ["archive", "zip"], archive: ["zip", "compression"], compress: ["compression", "archive"],
+  draw: ["drawing", "paint", "sketch", "illustration"], drawing: ["draw", "paint"], paint: ["painting", "draw", "drawing"], sketch: ["draw", "drawing"],
+  todo: ["task", "tasks", "checklist"], task: ["todo", "tasks"], tasks: ["todo", "task"], calendar: ["schedule", "agenda"],
+  cad: ["3d", "drafting", "modeling"], "3d": ["modeling", "cad", "blender"], model: ["modeling", "3d"], animation: ["animate", "2d"],
+  game: ["games", "gaming"], games: ["game", "gaming"], emulator: ["emulation", "retro"], ai: ["llm", "chatgpt", "gpt", "ollama"], llm: ["ai", "gpt", "ollama"],
+  chatgpt: ["ai", "llm", "gpt"], code: ["coding", "ide", "programming", "developer"], ide: ["code", "editor"], terminal: ["console", "shell"],
+  clipboard: ["paste", "copy"], launcher: ["spotlight", "runner"], window: ["windows", "tiling"], tiling: ["window"], backup: ["sync", "restore"],
+  sync: ["synchronization", "backup", "cloud"], cloud: ["sync", "storage"], download: ["downloader"], downloader: ["download"], youtube: ["video", "downloader"],
+  remote: ["remote-desktop", "vnc", "rdp"], database: ["sql", "db"], sql: ["database"], api: ["http", "rest"], diagram: ["diagrams", "flowchart", "uml"],
+  mindmap: ["mind-map", "mind"], budget: ["finance", "money"], finance: ["money", "budget", "accounting"], money: ["finance"], translate: ["translation", "translator"],
+  ocr: ["text-recognition"], keyboard: ["hotkey", "shortcut"], monitor: ["monitoring", "system"], cleaner: ["clean", "cleanup"], encrypt: ["encryption", "crypto"],
+  office: ["word", "spreadsheet", "documents"], spreadsheet: ["excel", "calc"], presentation: ["slides", "powerpoint"], slides: ["presentation"],
+};
+const ALT_ALIAS = { office: "Microsoft Office", "ms office": "Microsoft Office", word: "Microsoft Word", "ms word": "Microsoft Word", outlook: "Microsoft Outlook",
+  "vs code": "Visual Studio Code", vscode: "Visual Studio Code", chrome: "Google Chrome", acrobat: "Adobe Acrobat", "acrobat reader": "Adobe Acrobat", "adobe reader": "Adobe Acrobat",
+  premiere: "Premiere Pro", "final cut": "Final Cut Pro", fcp: "Final Cut Pro", ae: "After Effects", lr: "Lightroom", idm: "Internet Download Manager",
+  ps: "Photoshop", "ms paint": "Paint", mspaint: "Paint", "paint.net": "Photoshop", keep: "Google Keep", drive: "Google Drive", onedrive: "Google Drive",
+  ableton: "Ableton Live", fl: "FL Studio", "fl studio": "FL Studio", logic: "Logic Pro", c4d: "Cinema 4D", "1pass": "1Password", vmware: "VMware Workstation",
+  parallels: "Parallels Desktop", teams: "Slack", "microsoft teams": "Slack", skype: "Zoom", "google meet": "Zoom", itunes: "iTunes", "apple music": "iTunes",
+  winzip: "WinRAR", "7zip": "WinRAR", powerpoint: "PowerPoint", excel: "Excel", docker: "Docker Desktop", copilot: "GitHub Copilot", claude: "ChatGPT", gemini: "ChatGPT" };
+const squash = (t) => t.toLowerCase().replace(/^(adobe|microsoft|ms|apple|google|autodesk)\s+/, "").replace(/[^a-z0-9]/g, "");
+const stem = (t) => (t.length > 4 && t.endsWith("ies") ? t.slice(0, -3) + "y" : t.length > 3 && /[^s]s$/.test(t) ? t.slice(0, -1) : t);
+function lev1(a, b) {         // edit distance <= 1 (one typo)
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0, j = 0, e = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue; }
+    if (++e > 1) return false;
+    if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; }
   }
-  return out.sort((x, y) => y[0] - x[0]).map((x) => x[1]);
+  return e + (a.length - i) + (b.length - j) <= 1;
 }
+function findAlt(name) {
+  if (!name) return null;
+  const raw = name.toLowerCase().trim().replace(/\s+(app|software|alternatives?|apps?)$/, "");
+  const target = squash(ALT_ALIAS[raw] || raw);
+  if (target.length < 2) return null;
+  let best = null;
+  for (const [k, v] of S.alts) {
+    const n = squash(v.name);
+    const sc = n === target ? 3 : target.length >= 4 && (n.startsWith(target) || target.startsWith(n)) && n.length >= 4 ? 2 : target.length >= 5 && lev1(n, target) ? 1 : 0;
+    if (sc && (!best || sc > best[0] || (sc === best[0] && v.apps.length > best[2].apps.length))) best = [sc, k, v];
+  }
+  return best ? { key: best[1], ...best[2] } : null;
+}
+function parseQuery(q) {
+  let s = q.toLowerCase().replace(/[“”"'’?!]/g, "").replace(/\s+/g, " ").trim();
+  let os = null;
+  s = s.replace(/\b(?:for|on)\s+(windows|win10|win11|pc|mac|macos|osx|linux|ubuntu)\b/g, (_, o) => { os = OS_WORDS[o]; return " "; }).trim();
+  const lead = "(?:(?:free|open[- ]?source|foss|best|good|top|an?|some)\\s+)*";
+  const m = s.match(new RegExp(`^${lead}(?:alternatives?|alternative apps?|replacements?|substitutes?|apps?|software|programs?|tools?|something|anything|options?)?\\s*(?:to|for|of|like|instead of|similar to|other than|vs\\.?|versus|replacing)\\s+(.+)$`))
+    || s.match(/^(?:like|instead of|similar to|replace|replacing|replacement for|alternative to|alternatives to)\s+(.+)$/)
+    || s.match(new RegExp(`^${lead}(.+?)\\s+(?:alternatives?|replacements?|substitutes?|clones?|equivalents?|killer|like apps?|competitors?)$`));
+  let target = m ? m[1].replace(/\b(app|apps|software|program)\b/g, "").trim() : null;
+  const words = s.split(/[\s,/+]+/).filter(Boolean);
+  const terms = [...new Set(words.filter((w) => !STOP.has(w) && w.length > 1 || /^\d/.test(w)))];
+  return { raw: q, s, os, target, terms };
+}
+/* score one app against the meaningful terms; returns [matchedTerms, score] */
+function termScore(a, terms) {
+  let matched = 0, score = 0;
+  const nm = a.name.toLowerCase();
+  for (const t0 of terms) {
+    const t = stem(t0);
+    const vars = [t, ...(SYN[t0] || SYN[t] || [])];
+    let best = 0;
+    for (const [vi, v] of vars.entries()) {
+      const w = vi === 0 ? 1 : 0.55;       // synonyms count a bit less than the word itself
+      let sc = 0;
+      if (nm === v) sc = 60;
+      else if (nm.startsWith(v)) sc = 30;
+      else if (nm.includes(v)) sc = 18;
+      else if (a._alt.some((x) => x.toLowerCase().includes(v))) sc = 16;
+      else if ((a.topics || []).some((x) => x.includes(v))) sc = 11;
+      else if (a._s.includes(v)) sc = 6;
+      else if (vi === 0 && v.length >= 5 && nm.split(/[\s-]+/).some((x) => lev1(x, v))) sc = 20;   // typo in the app name
+      best = Math.max(best, sc * w);
+    }
+    if (best) { matched++; score += best; }
+  }
+  return [matched, score];
+}
+const popularity = (a) => Math.log10((a.stars || 1) + 1) * 3 + a.trust / 25;
+function rankAlt(apps) { return [...apps].sort((x, y) => (y.trust * 0.6 + Math.log10(y.stars + 1) * 8) - (x.trust * 0.6 + Math.log10(x.stars + 1) * 8)); }
+function smartSearch(q, list) {
+  const P = parseQuery(q);
+  if (P.os && S.os === "all") list = list.filter((a) => a.platforms.includes(P.os));
+  const inList = new Set(list);
+  // 1. "alternatives to X" / "like X" / or just a paid app's name
+  const app = (n) => n && S.apps.find((a) => squash(a.name) === squash(n));
+  let alt = P.target ? findAlt(P.target) : null;
+  if (!alt && !P.target && P.terms.length && P.terms.length <= 3 && !app(P.terms.join(" "))) {
+    const a2 = findAlt(P.terms.join(" "));
+    if (a2 && squash(a2.name) === squash(ALT_ALIAS[P.terms.join(" ")] || P.terms.join(" "))) alt = a2;
+  }
+  if (alt) {
+    const picks = (S.meta.alternatives?.[alt.name]?.picks || []).map((id) => S.byId.get(id)).filter((a) => a && inList.has(a));
+    const core = [...picks, ...rankAlt(alt.apps.filter((a) => inList.has(a) && !picks.includes(a)))];
+    const words = (S.meta.alternatives?.[alt.name]?.words || []).join(" ").split(/\s+/);
+    const extra = words.length ? termResults(words, list.filter((a) => !core.includes(a)), true).slice(0, 24) : [];
+    const kind = S.meta.alternatives?.[alt.name]?.kind;
+    return { apps: [...core, ...extra], note: { type: "alt", name: alt.name, key: alt.key, kind, core: core.length } };
+  }
+  const like = app(P.target);
+  if (like) return { apps: [like, ...similarApps(like, 40).filter((a) => inList.has(a))], note: { type: "like", name: like.name } };
+  // 2. plain words: every word must match first; then the closest partial matches
+  const terms = (P.target ? P.target.split(/\s+/).filter((w) => !STOP.has(w)) : P.terms).map(fixTypo);
+  const exact = S.apps.find((a) => inList.has(a) && squash(a.name) === squash(P.s));
+  if (exact) { const r = termResults(terms, list).filter((a) => a !== exact); return { apps: [exact, ...r], note: null }; }
+  if (!terms.length) return { apps: [...list].sort((x, y) => popularity(y) - popularity(x)), note: null };
+  const res = termResults(terms, list);
+  if (res.length) return { apps: res, note: res.partial ? { type: "partial", q: terms.join(" ") } : null };
+  // 3. never empty: popular apps in the closest category
+  const cat = S.meta.categories.find((c) => terms.some((t) => c.name.toLowerCase().includes(stem(t)) || c.id === t));
+  const fallback = list.filter((a) => !cat || a.cat === cat.id).sort((x, y) => popularity(y) - popularity(x)).slice(0, 48);
+  return { apps: fallback, note: { type: "none", q: terms.join(" "), cat: cat?.name } };
+}
+/* "pasword" -> "password": words one typo away from a word used in app names and topics */
+let VOCAB = null;
+function fixTypo(t) {
+  if (t.length < 5 || SYN[t]) return t;
+  if (!VOCAB) {
+    VOCAB = new Map();
+    for (const a of S.apps) for (const w of (a.name + " " + (a.topics || []).join(" ") + " " + (a.desc || "")).toLowerCase().split(/[^a-z0-9]+/)) if (w.length >= 4) VOCAB.set(w, (VOCAB.get(w) || 0) + 1);
+  }
+  if ((VOCAB.get(t) || 0) >= 2) return t;
+  let best = null;
+  for (const [w, n] of VOCAB) if (n >= 3 && lev1(w, t) && (!best || n > best[1])) best = [w, n];
+  return best ? best[0] : t;
+}
+function termResults(terms, list, anyOk = false) {
+  const scored = [];
+  for (const a of list) { const [m, sc] = termScore(a, terms); if (m) scored.push([m, sc + popularity(a), a]); }
+  const full = scored.filter((x) => x[0] === terms.length).sort((x, y) => y[1] - x[1]).map((x) => x[2]);
+  if (full.length >= 6 && !anyOk) return full;
+  const need = anyOk ? 1 : Math.max(1, terms.length - 1);
+  const part = scored.filter((x) => x[0] < terms.length && x[0] >= need).sort((x, y) => y[0] - x[0] || y[1] - x[1]).map((x) => x[2]);
+  const out = [...full, ...part.slice(0, anyOk ? 60 : 36)];
+  out.partial = !full.length && out.length > 0;
+  return out;
+}
+function searchApps(q, list) { return smartSearch(q, list).apps; }
 
 /* ---------- router ----------
  * Views have keys like "app-obs-studio". On claude.ai they live in the hash;
@@ -301,9 +507,12 @@ function route(keepScroll) {
   else if (h === "trust") { nav("trust"); viewTrust(); }
   else if (h === "about") { nav("about"); viewAbout(); }
   else if (h === "submit") viewSubmit();
+  else if (h === "updates") { nav("updates"); viewUpdates(); }
+  else if (h === "saved") { nav("saved"); viewSaved(); }
   else if (h === "meet") { viewHome(); $("#meet")?.scrollIntoView(); return; }
   else viewHome();
   if (!keepScroll && !same) window.scrollTo(0, 0);
+  savedUI();
 }
 window.addEventListener("hashchange", () => { if (!PATHS || location.hash !== "#meet") route(); });
 window.addEventListener("popstate", () => route());
@@ -351,6 +560,7 @@ function viewHome() {
     </div>
     <a class="btn btn-line btn-sm learn-more" href="#meet">Learn more ${svg("m6 9 6 6 6-6", 14)}</a>
   </section>
+  <div id="whatsnew"></div>
 
   <section class="wrap story" id="meet">
     <div>
@@ -387,7 +597,7 @@ function viewHome() {
     <div style="display:flex;gap:10px;flex-wrap:wrap"><a class="btn btn-dark" href="#submit">Suggest an app</a><a class="btn btn-line" href="${PATHS ? "/feed.xml" : "#browse"}" ${PATHS ? 'target="_blank" rel="noopener"' : 'data-more="added"'}>${PATHS ? "Follow new releases (RSS)" : "See what's new"}</a></div>
   </div></div></section>
   <div style="height:40px"></div>`;
-  sinceLastVisit();
+  if (S.updates) { fillWhatsNew(); sinceLastVisit(); }
   $$("[data-quick]").forEach((b) => b.addEventListener("click", () => openPalette(b.dataset.quick)));
   $$("[data-more]").forEach((a) => a.addEventListener("click", () => Object.assign(S.browse, { sort: a.dataset.more, cats: new Set(), levels: new Set(), page: 1, col: null, alt: null })));
 }
@@ -407,20 +617,178 @@ function collGrid(cols) {
   }).join("")}</div>`;
 }
 
-/* "12 new apps since your last visit" */
+/* What's new: shown on the home page whenever the crawler found enough in the last two weeks */
+const verLabel = (v) => esc(String(v || "").replace(/^v(?=\d)/i, "").slice(0, 18));
+function updRow(u) {
+  return `<a class="row upd" href="#app-${u.a.id}">${iconHTML(u.a)}<div><strong>${esc(u.a.name)}</strong><span class="d">${u.from ? `<span class="v-old">${verLabel(u.from)}</span> → ` : ""}<span class="v-new">${verLabel(u.to || u.a.version)}</span>${u.date ? ` · ${ago(u.date)}` : ""}</span></div>${Saved.has(u.a.id) ? `<span class="chip saved-chip">${HEART(true, 12)} saved</span>` : trustPill(u.a)}</a>`;
+}
+function kindChips(kinds, n = 10) {
+  return kinds.slice(0, n).map(([t, c]) => `<a class="chip kind" href="#browse" data-q="${esc(t.replace(/-/g, " "))}">${esc(t.replace(/-/g, " "))} <span class="num muted">+${c}</span></a>`).join("");
+}
+function fillWhatsNew() {
+  const box = $("#whatsnew"); if (!box) return;
+  const ch = recentChanges(null, 14);
+  const added = ch.added.filter((x) => fitsOS(x.a) && x.a.level !== "low");
+  const updated = ch.updated.filter((u) => fitsOS(u.a));
+  const enough = added.length >= 3 || updated.length >= 6;
+  if (!enough) { box.innerHTML = ""; return; }
+  const last = S.updates?.generated || S.meta.generated;
+  box.innerHTML = `<section class="section whatsnew"><div class="wrap">
+    <div class="section-head"><div><div class="eyebrow">what's new · catalog updated ${ago(last)}</div><h2>Fresh on the shelf</h2>
+      <p>Every day OpenShelf searches GitHub, Homebrew, Scoop and Flathub for new open-source apps and checks every app for new versions. Here's the last two weeks.</p></div>
+      <a class="see-all" href="#updates">Everything new</a></div>
+    <div class="wn-stats">
+      ${added.length ? `<a href="#updates" class="wn-stat"><b class="num">${nf.format(added.length)}</b><span>new app${added.length === 1 ? "" : "s"} found</span></a>` : ""}
+      ${updated.length ? `<a href="#updates" class="wn-stat"><b class="num">${nf.format(updated.length)}</b><span>new version${updated.length === 1 ? "" : "s"} released</span></a>` : ""}
+      ${ch.kinds.length ? `<a href="#updates" class="wn-stat"><b class="num">${ch.kinds.length}</b><span>kinds of apps added</span></a>` : ""}
+      ${Saved.fresh().length ? `<a href="#saved" class="wn-stat"><b class="num">${Saved.fresh().length}</b><span>of your saved apps updated</span></a>` : ""}
+    </div>
+    ${ch.kinds.length ? `<div class="wn-kinds"><span class="eyebrow caps">New kinds of apps</span>${kindChips(ch.kinds)}</div>` : ""}
+    ${added.length ? `<h3 class="wn-h">Newly added</h3>${gridHTML(added.slice(0, 8).map((x) => x.a))}` : ""}
+    ${updated.length ? `<h3 class="wn-h">Just updated</h3><div class="rows two">${updated.slice(0, 8).map(updRow).join("")}</div>` : ""}
+  </div></section>`;
+  bindKindChips(box);
+}
+function bindKindChips(root) {
+  $$("[data-q]", root).forEach((c) => c.addEventListener("click", (e) => { e.preventDefault(); S.q = c.dataset.q; Object.assign(S.browse, { page: 1, col: null, alt: null, cats: new Set(), levels: new Set() }); go("browse"); }));
+}
+
+/* "Since your last visit: 12 new apps, 40 updates, 2 of your saved apps" */
 function sinceLastVisit() {
   const last = store.get("lastVisit", null);
   const now = new Date().toISOString();
-  if (!last) { store.set("lastVisit", now); return; }
-  const fresh = S.apps.filter((a) => a.added && a.added + "T23:59:59Z" > last && fitsOS(a));
-  if (fresh.length && !$("#since")) {
-    const el = document.createElement("div");
-    el.id = "since"; el.className = "since";
-    el.innerHTML = `<span class="tray-icons">${fresh.slice(0, 4).map((a) => iconHTML(a)).join("")}</span><span><strong>${fresh.length} new app${fresh.length > 1 ? "s" : ""}</strong> since your last visit</span><a class="btn btn-dark btn-sm" href="#col-added">See them</a><button class="tray-x" aria-label="Dismiss">×</button>`;
-    $(".hero")?.after(el);
-    el.querySelector(".tray-x").addEventListener("click", () => el.remove());
-  }
   setTimeout(() => store.set("lastVisit", now), 4000);
+  if (!last || $("#since") || !$(".hero")) return;
+  if (Date.now() - new Date(last).getTime() < 6 * 3600e3 && !Saved.fresh().length) return;   // same session
+  const ch = recentChanges(last.slice(0, 10), 60);
+  const added = ch.added.filter((x) => fitsOS(x.a)), upd = ch.updated.filter((u) => fitsOS(u.a)), mine = Saved.fresh();
+  if (!added.length && !upd.length && !mine.length) return;
+  const el = document.createElement("div");
+  el.id = "since"; el.className = "since";
+  const icons = [...mine.map((id) => S.byId.get(id)), ...added.map((x) => x.a)].slice(0, 4);
+  const parts = [added.length && `<strong>${added.length} new app${added.length > 1 ? "s" : ""}</strong>`, upd.length && `<strong>${upd.length} update${upd.length > 1 ? "s" : ""}</strong>`, mine.length && `<strong>${mine.length} of your saved apps</strong> updated`].filter(Boolean);
+  el.innerHTML = `<span class="tray-icons">${icons.map((a) => iconHTML(a)).join("")}</span><span>Since your last visit: ${parts.join(" · ")}</span><a class="btn btn-dark btn-sm" href="#${mine.length ? "saved" : "updates"}">See what's new</a><button class="tray-x" aria-label="Dismiss">×</button>`;
+  $(".hero").after(el);
+  el.querySelector(".tray-x").addEventListener("click", () => el.remove());
+}
+
+/* ---------- what's new page ---------- */
+function viewUpdates() {
+  setTitle("What's new: new open-source apps and versions");
+  const ready = !!S.updates;
+  const onlySaved = S.updOnlySaved && Saved.ids().length;
+  const fmtDay = (d) => new Date(d + "T12:00:00Z").toLocaleDateString("en", { weekday: "long", month: "long", day: "numeric" });
+  let blocks = [];
+  if (ready) {
+    const days = new Map();
+    const day = (d) => { if (!days.has(d)) days.set(d, { date: d, added: [], upd: [], kinds: [], ids: new Set() }); return days.get(d); };
+    for (const r of S.updates.runs || []) {
+      const b = day(r.date);
+      b.kinds = (r.kinds || []).map((k) => [k.topic, k.count]);
+      for (const id of r.added || []) { const a = S.byId.get(id); if (a && !b.ids.has(id)) { b.added.push(a); b.ids.add(id); } }
+      for (const u of r.updated || []) { const a = S.byId.get(u.id); if (a && !b.ids.has(u.id)) { b.upd.push({ ...u, a }); b.ids.add(u.id); } }
+    }
+    const listed = new Set([...days.values()].flatMap((b) => [...b.ids]));
+    const cutoff = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+    for (const a of S.apps) {
+      if (listed.has(a.id) || !a.version || !a.released || a.released.slice(0, 10) < cutoff || a.level === "low") continue;
+      day(a.released.slice(0, 10)).upd.push({ a, id: a.id, to: a.version, date: a.released });
+    }
+    blocks = [...days.values()].map((b) => {
+      let added = b.added.filter((a) => fitsOS(a)), upd = b.upd.filter((u) => fitsOS(u.a));
+      if (onlySaved) { added = added.filter((a) => Saved.has(a.id)); upd = upd.filter((u) => Saved.has(u.a.id)); }
+      upd.sort((x, y) => (Saved.has(y.a.id) - Saved.has(x.a.id)) || y.a.stars - x.a.stars);
+      return { ...b, added, upd };
+    }).filter((b) => b.added.length || b.upd.length).sort((x, y) => y.date.localeCompare(x.date));
+  }
+  $("#view").innerHTML = `<div class="wrap page-top">
+    <div class="eyebrow">what's new</div>
+    <h1 class="serif" style="font-size:clamp(30px,4.4vw,48px);line-height:1.08;margin:10px 0 10px">New apps and new versions.</h1>
+    <p class="muted" style="max-width:62ch;margin:0 0 18px">OpenShelf runs by itself every day: it searches GitHub, Homebrew, Scoop and Flathub for new open-source desktop apps (with a much wider sweep every three days), and checks every app on the shelf for new releases. Last update ${ago(S.updates?.generated || S.meta.generated)}.</p>
+    <div class="upd-filter"><button class="chip" data-only="0" aria-pressed="${!onlySaved}">Everything</button><button class="chip" data-only="1" aria-pressed="${!!onlySaved}">${HEART(true, 12)} My saved apps${Saved.ids().length ? ` (${Saved.ids().length})` : ""}</button>${PATHS ? `<a class="chip" href="/new.xml" target="_blank" rel="noopener">RSS: new apps</a><a class="chip" href="/feed.xml" target="_blank" rel="noopener">RSS: new releases</a>` : ""}</div>
+    ${!ready ? `<div class="skel" style="height:300px;margin-top:20px"></div>` : !blocks.length ? `<div class="empty"><h3>${onlySaved ? "No updates for your saved apps yet" : "Nothing new yet"}</h3><p>${onlySaved ? "When an app you saved ships a new version, it shows up here and on your Saved page." : "The crawler runs every day. Check back tomorrow."}</p></div>`
+    : blocks.slice(0, 20).map((b, i) => `<section class="upd-day">
+      <div class="upd-day-head"><h2>${fmtDay(b.date)}</h2><span class="muted">${[b.added.length && `${b.added.length} new app${b.added.length > 1 ? "s" : ""}`, b.upd.length && `${b.upd.length} new version${b.upd.length > 1 ? "s" : ""}`].filter(Boolean).join(" · ")}</span></div>
+      ${b.kinds.length && !onlySaved ? `<div class="wn-kinds"><span class="eyebrow caps">New kinds</span>${kindChips(b.kinds, 8)}</div>` : ""}
+      ${b.added.length ? `<h3 class="wn-h">New on the shelf</h3>${gridHTML(b.added.slice(0, i ? 4 : 8))}${b.added.length > (i ? 4 : 8) ? `<details class="more-apps"><summary>Show all ${b.added.length} new apps</summary>${gridHTML(b.added.slice(i ? 4 : 8, 96))}</details>` : ""}` : ""}
+      ${b.upd.length ? `<h3 class="wn-h">New versions</h3><div class="upd-list">${b.upd.slice(0, 60).map((u, j) => `<details class="upd-item" data-notes="${u.a.id}" data-tag="${esc(u.to || u.a.version || "")}" ${j >= 12 ? 'data-extra hidden' : ""}><summary>${updRow(u).replace(/^<a /, '<span ').replace(/<\/a>$/, "</span>")}<span class="what">What changed</span></summary><div class="notes"><div class="skel"></div></div></details>`).join("")}</div>${b.upd.length > 12 ? `<button class="btn btn-line btn-sm" data-more-upd style="margin-top:10px">Show ${Math.min(b.upd.length, 60) - 12} more</button>` : ""}` : ""}
+    </section>`).join("")}
+    <div style="height:40px"></div></div>`;
+  $$("[data-only]").forEach((b) => b.addEventListener("click", () => { S.updOnlySaved = b.dataset.only === "1"; viewUpdates(); }));
+  $$("[data-more-upd]").forEach((b) => b.addEventListener("click", () => { $$("[data-extra]", b.parentElement).forEach((x) => (x.hidden = false)); b.remove(); }));
+  bindNotes($("#view"));
+  bindKindChips($("#view"));
+}
+/* release notes, loaded when a "What changed" row is opened */
+function bindNotes(root) {
+  $$("details[data-notes]", root).forEach((det) => det.addEventListener("toggle", async () => {
+    if (!det.open || det.dataset.loaded) return;
+    det.dataset.loaded = "1";
+    const a = S.byId.get(det.dataset.notes), d = await detail(a);
+    $(".notes", det).innerHTML = notesFor(a, d, det.dataset.tag, det.dataset.since);
+  }));
+}
+function mdHTML(t) {
+  try { return DOMPurify.sanitize(marked.parse(t, { gfm: true }), { FORBID_ATTR: ["style"], FORBID_TAGS: ["img", "style", "iframe", "form", "input"] }); }
+  catch { return `<pre>${esc(t)}</pre>`; }
+}
+function notesFor(a, d, tag, since) {
+  const vs = versionsOf(a, d);
+  let pick = vs.filter((v) => v.tag === tag);
+  if (since) { const i = vs.findIndex((v) => v.tag === since); pick = (i >= 0 ? vs.slice(0, i) : vs.slice(0, 3)).filter((v) => !v.pre || v.tag === a.version); }
+  if (!pick.length && vs.length && !since) pick = [vs[0]];
+  if (!pick.length) return `<p class="muted">The project didn't publish release notes on GitHub. ${a.official || a.homepage ? `See <a href="${esc(a.official || a.homepage)}" target="_blank" rel="noopener">the official site</a>.` : `<a href="https://github.com/${esc(a.repo)}/releases" target="_blank" rel="noopener">Releases on GitHub</a>.`}</p>`;
+  return pick.map((v) => `<div class="ver-notes"><div class="eyebrow">${verLabel(v.tag)}${v.date ? " · " + ago(v.date) : ""}${v.pre ? " · pre-release" : ""}</div><article class="md">${v.notes ? mdHTML(v.notes) : `<p class="muted">No notes for this version.</p>`}</article></div>`).join("")
+    + `<p style="margin:10px 0 0;font-size:13px"><a href="#app-${a.id}">Open ${esc(a.name)}</a> · <a href="https://github.com/${esc(a.repo)}/releases" target="_blank" rel="noopener">All releases</a></p>`;
+}
+function versionsOf(a, d) {
+  const vs = (d?.versions || []).map((v) => ({ ...v }));
+  const r = d?.release;
+  if (r) {   // the current download release has the longest notes
+    const i = vs.findIndex((v) => v.tag === r.tag);
+    if (i >= 0) { if ((r.notes || "").length > (vs[i].notes || "").length) vs[i].notes = r.notes; }
+    else vs.unshift({ tag: r.tag, name: r.name, date: r.date, pre: r.prerelease, notes: r.notes });
+  }
+  return vs;
+}
+
+/* ---------- saved apps ---------- */
+async function viewSaved() {
+  setTitle("Saved apps");
+  const params = new URLSearchParams(location.search);
+  const shared = (params.get("ids") || "").split(",").filter((id) => S.byId.has(id) && !Saved.has(id));
+  const ids = Saved.ids();
+  const all = Saved.all();
+  const apps = ids.map((id) => S.byId.get(id)).sort((x, y) => Saved.isFresh(y.id) - Saved.isFresh(x.id) || new Date(y.released || 0) - new Date(x.released || 0));
+  const fresh = apps.filter((a) => Saved.isFresh(a.id));
+  $("#view").innerHTML = `<div class="wrap page-top">
+    <div class="eyebrow">saved apps</div>
+    <h1 class="serif" style="font-size:clamp(30px,4.4vw,48px);line-height:1.08;margin:10px 0 10px">${apps.length ? (fresh.length ? `${fresh.length} of your apps ${fresh.length > 1 ? "have" : "has"} a new version.` : "Your apps are up to date.") : "Save apps to follow them."}</h1>
+    <p class="muted" style="max-width:60ch;margin:0 0 18px">${apps.length ? "OpenShelf checks every app for new releases every day. New versions of the apps you saved show up here, with what changed." : `Tap ${HEART(false, 13)} on any app to save it. No account needed: your list stays in this browser. When a saved app ships a new version, you'll see it here with its release notes.`}</p>
+    ${shared.length ? `<div class="search-note">${HEART(false, 16)}<span>Someone shared a list of ${shared.length} app${shared.length > 1 ? "s" : ""} with you: ${shared.slice(0, 5).map((id) => esc(S.byId.get(id).name)).join(", ")}${shared.length > 5 ? "…" : ""}</span><button class="btn btn-dark btn-sm" id="imp">Add to my saved apps</button></div>` : ""}
+    ${apps.length ? `<div class="upd-filter">${fresh.length ? `<button class="btn btn-dark btn-sm" id="seen-all">Mark all as seen</button>` : ""}<button class="btn btn-line btn-sm" id="share">Copy a link to this list</button><a class="btn btn-line btn-sm" href="#updates">All updates</a></div>
+    <div class="saved-list">${apps.map((a) => {
+      const x = all[a.id], isF = Saved.isFresh(a.id);
+      return `<div class="saved-item${isF ? " fresh" : ""}">
+        <div class="saved-top">${iconHTML(a)}<div style="min-width:0"><a href="#app-${a.id}" class="saved-name">${esc(a.name)}</a><div class="muted saved-meta">${a.version ? verLabel(a.version) : "No version yet"}${a.released ? " · released " + ago(a.released) : ""} · saved ${ago(x.at)}</div></div>
+          <div class="saved-acts">${trustPill(a)}<button class="get" data-get="${a.id}">Get</button>${saveBtn(a)}</div></div>
+        ${isF ? `<details class="upd-item" open data-notes="${a.id}" data-tag="${esc(a.version)}" data-since="${esc(x.seen || "")}"><summary><span class="badge-new">New version</span> <span class="v-old">${verLabel(x.seen) || "—"}</span> → <span class="v-new">${verLabel(a.version)}</span><span class="what">What changed</span></summary><div class="notes"><div class="skel"></div></div></details>
+          <button class="btn btn-line btn-sm" data-seen="${a.id}" style="margin-top:8px">Mark as seen</button>`
+        : x.prev && x.prev !== x.seen ? `<details class="upd-item" data-notes="${a.id}" data-tag="${esc(a.version)}"><summary><span class="muted">Last update you saw: ${verLabel(x.prev)} → ${verLabel(x.seen)}</span><span class="what">Release notes</span></summary><div class="notes"><div class="skel"></div></div></details>`
+        : `<details class="upd-item" data-notes="${a.id}" data-tag="${esc(a.version || "")}"><summary><span class="muted">Latest release notes</span><span class="what">Show</span></summary><div class="notes"><div class="skel"></div></div></details>`}
+      </div>`;
+    }).join("")}</div>`
+    : `<div class="empty"><h3>Nothing saved yet</h3><p>Browse the shelf and tap ${HEART(false, 13)} on apps you use.</p><a class="btn btn-dark" href="#browse">Browse apps</a></div>`}
+    <div style="height:40px"></div></div>`;
+  bindNotes($("#view"));
+  $$("details[open][data-notes]").forEach((d) => d.dispatchEvent(new Event("toggle")));
+  $("#imp")?.addEventListener("click", () => { shared.forEach((id) => Saved.add(id)); savedUI(); toast(`Added ${shared.length} app${shared.length > 1 ? "s" : ""}`); if (PATHS) history.replaceState(null, "", "/saved"); viewSaved(); });
+  $("#seen-all")?.addEventListener("click", () => { fresh.forEach((a) => Saved.seen(a.id)); viewSaved(); });
+  $$("[data-seen]").forEach((b) => b.addEventListener("click", () => { Saved.seen(b.dataset.seen); viewSaved(); }));
+  $("#share")?.addEventListener("click", () => {
+    const url = PATHS ? `${location.origin}/saved?ids=${ids.join(",")}` : `${location.href.split(/[?#]/)[0]}?ids=${ids.join(",")}#saved`;
+    try { navigator.clipboard.writeText(url).then(() => toast("Link copied. Open it on another device to copy your list."), () => prompt("Copy this link", url)); } catch { prompt("Copy this link", url); }
+  });
 }
 
 /* ---------- suggest an app ---------- */
@@ -505,7 +873,8 @@ function filtered() {
     && (!b.cats.size || b.cats.has(a.cat))
     && (!b.levels.size || b.levels.has(a.level))
     && (b.install === "any" || (b.install === "oneclick" ? (S.os === "all" ? a.oneClick.length : a.oneClick.includes(S.os)) : Object.keys(a.install).length)));
-  if (S.q) { list = searchApps(S.q, list); if (b.sort === "relevance") return list; }
+  S.searchNote = null;
+  if (S.q) { const r = smartSearch(S.q, list); list = r.apps; S.searchNote = r.note; if (b.sort === "relevance") return list; }
   const by = {
     popular: (x, y) => y.stars - x.stars,
     trust: (x, y) => y.trust - x.trust || y.stars - x.stars,
@@ -517,7 +886,12 @@ function filtered() {
     added: (x, y) => (y.added || "").localeCompare(x.added || "") || y.stars - x.stars,
     created: (x, y) => new Date(y.created || 0) - new Date(x.created || 0),
   }[b.sort === "popular" && col?.sort ? col.sort : b.sort] || ((x, y) => y.stars - x.stars);
-  return list.sort(by);
+  list.sort(by);
+  if (alt && b.sort === "popular" && !S.q) {      // hand-picked alternatives first
+    const picks = (S.meta.alternatives?.[alt.name]?.picks || []).map((id) => S.byId.get(id)).filter((a) => a && list.includes(a));
+    list = [...picks, ...list.filter((a) => !picks.includes(a))];
+  }
+  return list;
 }
 function viewBrowse() {
   const b = S.browse;
@@ -530,7 +904,13 @@ function viewBrowse() {
   const alt = b.alt && S.alts.get(b.alt);
   const title = S.q ? `“${esc(S.q)}”` : alt ? `Alternatives to ${esc(alt.name)}` : col ? esc(col.title) : b.cats.size === 1 ? esc(S.meta.categories.find((c) => b.cats.has(c.id))?.name || "Apps") : "All apps";
   const eyebrow = S.q ? "search results" : alt || col ? "collection" : b.cats.size === 1 ? "category" : "browse";
-  const sub = alt ? `Free, open-source apps people use instead of ${esc(alt.name)}.` : col ? esc(col.desc) : "";
+  const sub = alt ? `Free, open-source apps people use instead of ${esc(alt.name)}${S.meta.alternatives?.[alt.name]?.kind ? ` (${esc(S.meta.alternatives[alt.name].kind)})` : ""}.` : col ? esc(col.desc) : "";
+  const N = S.searchNote;
+  const noteHTML = !N ? "" : N.type === "alt"
+    ? `<div class="search-note">${svg("M7 7h10v10M7 17 17 7", 16, "var(--t-high)")}<span>Showing <strong>free, open-source alternatives to ${esc(N.name)}</strong>${N.kind ? ` (${esc(N.kind)}s)` : ""}. ${N.core ? `The first ${N.core} are the closest matches; the rest are related apps.` : ""}</span><a class="chip" href="#alt-${esc(N.key)}">All ${esc(N.name)} alternatives</a></div>`
+    : N.type === "like" ? `<div class="search-note">${svg("M7 7h10v10M7 17 17 7", 16, "var(--t-high)")}<span>Showing <strong>${esc(N.name)}</strong> and apps similar to it.</span></div>`
+    : N.type === "partial" ? `<div class="search-note">${svg(SEARCH, 16, "var(--muted)")}<span>No app matched every word of “${esc(N.q)}”, so these are the closest matches.</span></div>`
+    : `<div class="search-note">${svg(SEARCH, 16, "var(--muted)")}<span>Nothing matched “${esc(N.q)}”. Here are popular ${N.cat ? esc(N.cat.toLowerCase()) + " " : ""}apps instead. Try a different word, or <a href="#submit">suggest an app</a>.</span></div>`;
   setTitle(S.q ? `Search: ${S.q}` : alt ? `Free open-source alternatives to ${alt.name}` : col ? col.title : b.cats.size === 1 ? `${S.meta.categories.find((c) => b.cats.has(c.id))?.name || "Apps"}: free open-source apps` : "All open-source apps");
   $("#view").innerHTML = `<div class="wrap page-top">
     <div class="results-head"><div style="margin-right:auto;min-width:0"><div class="eyebrow">${eyebrow}</div><h1 style="margin-top:8px">${title}</h1>${sub ? `<p class="muted" style="margin:10px 0 0">${sub}</p>` : ""}</div>
@@ -550,7 +930,8 @@ function viewBrowse() {
       <button class="btn btn-line btn-sm" id="clear-f">Clear filters</button>
     </aside>
     <section style="min-width:0">
-      ${list.length ? gridHTML(shown) : `<div class="empty"><h3>Nothing on this shelf</h3><p>Try a shorter search, switch the platform to “All”, or clear the filters. Know an app that should be here? <a href="#submit">Suggest it</a>.</p></div>`}
+      ${noteHTML}
+      ${list.length ? gridHTML(shown) : `<div class="empty"><h3>Nothing on this shelf</h3><p>${S.os !== "all" ? `No ${OSNAME[S.os]} apps match these filters. <button class="btn btn-line btn-sm" data-os-all>Show apps for every platform</button> ` : ""}Try a shorter search or clear the filters. Know an app that should be here? <a href="#submit">Suggest it</a>.</p></div>`}
       ${list.length > shown.length ? `<div style="text-align:center;margin-top:24px"><button class="btn btn-line" id="more">Show more · ${nf.format(list.length - shown.length)} left</button></div>` : ""}
     </section></div></div>`;
   $$("[data-level]").forEach((i) => i.addEventListener("change", () => { i.checked ? b.levels.add(i.dataset.level) : b.levels.delete(i.dataset.level); b.page = 1; viewBrowse(); }));
@@ -560,6 +941,7 @@ function viewBrowse() {
   $("#clear-f").addEventListener("click", () => { Object.assign(b, { cats: new Set(), levels: new Set(), install: "any", page: 1, col: null, alt: null }); S.q = ""; if (currentKey() !== "browse") go("browse"); else viewBrowse(); });
   $("#ftog").addEventListener("click", () => $("#filters").classList.toggle("open"));
   $("#more")?.addEventListener("click", () => { b.page++; viewBrowse(); });
+  $("[data-os-all]")?.addEventListener("click", () => setOS("all"));
   let t; $("#bq").addEventListener("input", (e) => { clearTimeout(t); t = setTimeout(() => { S.q = e.target.value.trim(); b.page = 1; viewBrowse(); const i = $("#bq"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 200); });
 }
 
@@ -694,11 +1076,13 @@ async function openInstall(a) {
         <div class="files">${all.slice(0, headN).map((f, i) => fileRow(f, i)).join("")}</div>
         ${all.length > headN ? `<details style="margin-top:8px"><summary style="cursor:pointer;font-size:13px;color:var(--muted)">More files (${all.length - headN})</summary><div class="files">${all.slice(headN).map((f, j) => fileRow(f, headN + j)).join("")}</div></details>` : ""}
       </div>` : ""}
-      ${cmds.length ? `<div class="sheet-card"><strong>${all.length ? "Or install with a command" : "Install with a command"}</strong>${cmds.map(([k, c]) => `<div class="eyebrow caps" style="margin-top:12px">${k === "brew" ? "Mac · Homebrew" : "Windows · Scoop"}</div><div class="cmd"><code>${esc(c)}</code><button class="copy" data-copy="${esc(c)}">Copy</button></div>`).join("")}</div>` : ""}
+      ${cmds.length ? `<div class="sheet-card"><strong>${all.length ? "Or install with a command" : "Install with a command"}</strong>${cmds.map(([k, c]) => `<div class="eyebrow caps" style="margin-top:12px">${CMDLABEL[k] || k}</div><div class="cmd"><code>${esc(c)}</code><button class="copy" data-copy="${esc(c)}">Copy</button></div>`).join("")}</div>` : ""}
       ${risky && all.length ? `<label class="fopt" style="margin:14px 0 0;font-size:13px"><input type="checkbox" id="ack"> I've read the warnings and want to download anyway</label>` : ""}
-      ${all.length ? `<a class="btn btn-dark big" id="dl-go" target="_blank" rel="noopener" href="#">${DL}<span id="dl-label">Download</span></a>` : `<a class="btn btn-line big" href="https://github.com/${esc(a.repo)}" target="_blank" rel="noopener">Open the project on GitHub</a>`}
+      ${all.length ? `<a class="btn btn-dark big" id="dl-go" target="_blank" rel="noopener" href="#">${DL}<span id="dl-label">Download</span></a>${a.official ? `<a class="btn btn-line big" style="margin-top:8px" href="${esc(a.official)}" target="_blank" rel="noopener">Official download page</a>` : ""}`
+        : a.official ? `<a class="btn btn-dark big" href="${esc(a.official)}" target="_blank" rel="noopener">${DL}<span>Download from ${esc(new URL(a.official).hostname.replace(/^www\./, ""))}</span></a>`
+        : `<a class="btn btn-line big" href="https://github.com/${esc(a.repo)}" target="_blank" rel="noopener">Open the project on GitHub</a>`}
       ${all.length ? '<div class="foot" id="dl-digest" aria-live="polite"></div>' : ""}
-      <div class="foot">Downloads come straight from github.com/${esc(a.repo)}. Check the upstream release notes for verification details.</div>
+      <div class="foot">${!all.length && a.official ? `Downloads come from the project's official website. OpenShelf never hosts or changes files.` : `Downloads come straight from github.com/${esc(a.repo)}. Check the upstream release notes for verification details.`}</div>
     </div>`;
   const go = $("#dl-go", ov);
   const sync = () => {
@@ -737,7 +1121,7 @@ async function viewApp(id) {
       <div class="app-hero-body">
         ${iconHTML(a)}
         <div style="min-width:0"><div class="eyebrow"><a href="#cat-${a.cat}" style="text-decoration:none">${esc(cat?.name?.toLowerCase())}</a></div><h1 style="margin-top:6px">${esc(a.name)}</h1><div class="by">by <a href="https://github.com/${esc(a.owner)}" target="_blank" rel="noopener">${esc(a.owner)}</a>${a.ownerType === "Organization" ? " · organization" : ""}</div></div>
-        <div class="acts"><button class="btn btn-dark" data-get="${a.id}">${DL} Get</button><button class="btn btn-line" data-compare="${a.id}" aria-pressed="${S.compare.includes(a.id)}">${S.compare.includes(a.id) ? "✓ Comparing" : "Compare"}</button><a class="btn btn-line" href="https://github.com/${esc(a.repo)}" target="_blank" rel="noopener">Source</a></div>
+        <div class="acts"><button class="btn btn-dark" data-get="${a.id}">${DL} Get</button>${saveBtn(a, true)}<button class="btn btn-line" data-compare="${a.id}" aria-pressed="${S.compare.includes(a.id)}">${S.compare.includes(a.id) ? "✓ Comparing" : "Compare"}</button><a class="btn btn-line" href="https://github.com/${esc(a.repo)}" target="_blank" rel="noopener">Source</a></div>
       </div>
       <div class="app-sub">${trustPill(a, true)}<span data-rating="${a.id}">${starsHTML(g)}</span><span class="sep"></span>
         <span><strong>${compact(a.stars)}</strong> stars</span><span><strong>${compact(a.downloads)}</strong> downloads</span>${a.committers ? `<span><strong>${compact(a.committers)}</strong> contributors</span>` : ""}<span class="sep"></span>
@@ -745,12 +1129,13 @@ async function viewApp(id) {
         ${a.archived ? `<span class="flag-pill flag-suspicious">Archived</span>` : ""}
       </div>
     </section>
+    ${Saved.isFresh(a.id) ? `<div class="search-note fresh-note"><span class="badge-new">New version</span><span>${esc(a.name)} went from <strong>${verLabel(Saved.all()[a.id].seen) || "—"}</strong> to <strong>${verLabel(a.version)}</strong> since you last looked.</span><button class="btn btn-line btn-sm" data-goto="release">What changed</button></div>` : ""}
     <p class="app-desc">${esc(a.desc)}</p>
     ${a._alt.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:12px">${a._alt.map((n) => `<a class="chip" href="#alt-${slug(n)}">Alternative to ${esc(n)}</a>`).join("")}</div>` : ""}
     <div id="gallery"></div>
     <div class="app-grid">
       <div style="min-width:0">
-        <div class="tabs" role="tablist">${[["overview", "Overview"], ["trust", "Trust report"], ["reviews", `Reviews<span class="count" id="rv-count">${g?.n || ""}</span>`], ["release", "Release notes"], ["details", "Details"]].map(([k, l], i) => `<button role="tab" data-tab="${k}" aria-selected="${i === 0}">${l}</button>`).join("")}</div>
+        <div class="tabs" role="tablist">${[["overview", "Overview"], ["trust", "Trust report"], ["reviews", `Reviews<span class="count" id="rv-count">${g?.n || ""}</span>`], ["release", "Versions"], ["details", "Details"]].map(([k, l], i) => `<button role="tab" data-tab="${k}" aria-selected="${i === 0}">${l}</button>`).join("")}</div>
         <div id="tab-body"><div class="skel" style="height:400px"></div></div>
       </div>
       <aside class="rail" id="rail">${railHTML(a, null)}</aside>
@@ -762,7 +1147,7 @@ async function viewApp(id) {
     $("#gallery").innerHTML = `<div class="gallery">${d.shots.map((s, i) => `<button data-shot="${i}" aria-label="Open screenshot ${i + 1}"><img alt="Screenshot ${i + 1} of ${esc(a.name)}" src="${s}"></button>`).join("")}</div>`;
     $$("[data-shot]").forEach((b) => b.addEventListener("click", () => overlay(`<div class="lightbox" data-close><img alt="" src="${d.shots[+b.dataset.shot]}"></div>`)));
   }
-  const tabs = { overview: () => overviewHTML(a, d), trust: () => trustHTML(a, d), reviews: () => `<div id="reviews-box" data-app="${a.id}"></div>`, release: () => releaseHTML(a, d), details: () => detailsHTML(a, d) };
+  const tabs = { overview: () => overviewHTML(a, d), trust: () => trustHTML(a, d), reviews: () => `<div id="reviews-box" data-app="${a.id}"></div>`, release: () => versionsHTML(a, d), details: () => detailsHTML(a, d) };
   const show = (k) => {
     $$("[data-tab]").forEach((t) => t.setAttribute("aria-selected", String(t.dataset.tab === k)));
     $("#tab-body").innerHTML = tabs[k]();
@@ -770,7 +1155,10 @@ async function viewApp(id) {
     if (k === "overview") fixReadme(a, d);
   };
   $$("[data-tab]").forEach((t) => t.addEventListener("click", () => show(t.dataset.tab)));
-  show("overview");
+  $$(".fresh-note [data-goto]").forEach((b) => b.addEventListener("click", () => { show("release"); $(".tabs")?.scrollIntoView({ behavior: "smooth", block: "start" }); }));
+  show(Saved.isFresh(a.id) && S.openVersions ? "release" : "overview");
+  S.openVersions = false;
+  setTimeout(() => { if (currentApp === id) Saved.seen(id); }, 1500);    // you've now seen this version
 }
 function similarApps(a, n = 6) {
   const tp = new Set(a.topics || []);
@@ -793,7 +1181,7 @@ function railHTML(a, d) {
       ${d ? `<ul class="signals">${d.pros.slice(0, 3).map((p) => `<li><span class="ok">✓</span><span>${esc(p)}</span></li>`).join("")}${d.cons.slice(0, 2).map((p) => `<li><span class="warn">!</span><span>${esc(p)}</span></li>`).join("")}</ul>` : `<div class="skel" style="margin-top:14px"></div>`}
       <button class="btn btn-line btn-sm" style="width:100%;margin-top:16px" data-goto="trust">Read the full trust report</button>
     </div>
-    ${cmds.length ? `<div class="panel"><h3>Install from the terminal</h3>${cmds.map(([k, c]) => `<div class="eyebrow caps" style="margin-top:12px">${k === "brew" ? "Mac · Homebrew" : "Windows · Scoop"}</div><div class="cmd"><code>${esc(c)}</code><button class="copy" data-copy="${esc(c)}">Copy</button></div>`).join("")}</div>` : ""}
+    ${cmds.length ? `<div class="panel"><h3>Install from the terminal</h3>${cmds.map(([k, c]) => `<div class="eyebrow caps" style="margin-top:12px">${CMDLABEL[k] || k}</div><div class="cmd"><code>${esc(c)}</code><button class="copy" data-copy="${esc(c)}">Copy</button></div>`).join("")}</div>` : ""}
     <div class="panel"><h3 style="margin-bottom:8px">At a glance</h3><table class="kv"><tbody>
       <tr><td>Platforms</td><td>${a.platforms.map((p) => OSNAME[p]).join(", ")}</td></tr>
       <tr><td>License</td><td>${esc(a.licenseName || a.license)}</td></tr>
@@ -889,13 +1277,26 @@ function trustHTML(a, d) {
     <p class="muted" style="font-size:13px;margin:0">The score is built from public evidence. Nobody at OpenShelf has audited this code. <a href="#trust">How trust works</a>.</p>
   </div>`;
 }
-function releaseHTML(a, d) {
-  const r = d.release;
-  if (!r) return `<div class="empty"><h3>No release notes</h3><p>This app has no GitHub release notes.</p></div>`;
-  let html = "";
-  try { html = DOMPurify.sanitize(marked.parse(r.notes || "_No notes for this release._"), { FORBID_ATTR: ["style"], FORBID_TAGS: ["img", "style"] }); } catch { html = esc(r.notes); }
-  return `<div class="panel"><div class="eyebrow">${esc(r.tag)} · ${ago(r.date)}${r.prerelease ? " · pre-release" : ""}</div><h2 class="serif" style="font-size:24px;margin:6px 0 10px">${esc(r.name || r.tag)}</h2>
-    <article class="md">${html}</article><p style="margin:16px 0 0"><a href="https://github.com/${esc(a.repo)}/releases" target="_blank" rel="noopener">All releases on GitHub</a></p></div>`;
+function versionsHTML(a, d) {
+  const vs = versionsOf(a, d);
+  const seenLog = d.seen || [];
+  const mark = Saved.all()[a.id]?.seen;
+  const offsite = a.official ? `<p style="margin:14px 0 0;font-size:13.5px">${esc(a.name)} publishes its releases on <a href="${esc(a.official)}" target="_blank" rel="noopener">its official website</a>.</p>` : "";
+  if (!vs.length) {
+    return `<div class="panel"><h3 class="serif">Versions</h3>
+      ${a.version ? `<p>Current version: <strong class="mono">${verLabel(a.version)}</strong>${a.install?.brew || a.install?.scoop ? " (from Homebrew / Scoop)" : ""}.</p>` : `<p class="muted">This project hasn't published a versioned release on GitHub.</p>`}
+      ${seenLog.length ? `<h4 class="eyebrow caps" style="margin-top:14px">Versions seen by OpenShelf</h4><ul class="ver-seen">${seenLog.map(([v, dte]) => `<li><span class="mono">${verLabel(v)}</span><span class="muted">first seen ${ago(dte + "T12:00:00Z")}</span></li>`).join("")}</ul>` : ""}
+      ${offsite || `<p style="margin:14px 0 0"><a href="https://github.com/${esc(a.repo)}/releases" target="_blank" rel="noopener">Releases on GitHub</a></p>`}</div>`;
+  }
+  const sinceIdx = mark && Saved.isFresh(a.id) ? vs.findIndex((v) => v.tag === mark) : -1;
+  return `<div class="stack">
+    <div class="panel ver-head"><div><h3 class="serif">Version history</h3><p class="muted" style="margin:4px 0 0;font-size:13.5px">The latest ${vs.length} releases and what changed in each, from the project's GitHub releases. OpenShelf checks for new versions every day.</p></div>${saveBtn(a, true)}</div>
+    <div class="timeline">${vs.map((v, i) => `<details class="ver" ${i === 0 || (sinceIdx > 0 && i < sinceIdx) ? "open" : ""}>
+      <summary><span class="dot ${v.pre ? "pre" : i === 0 ? "now" : ""}"></span><span class="ver-tag mono">${verLabel(v.tag)}</span>${v.name && v.name !== v.tag && v.name.length < 60 ? `<span class="ver-name">${esc(v.name)}</span>` : ""}
+        ${v.tag === a.version ? `<span class="chip" style="color:var(--t-high)">Current</span>` : ""}${v.pre ? `<span class="chip">Pre-release</span>` : ""}${sinceIdx > 0 && i < sinceIdx ? `<span class="badge-new">New for you</span>` : ""}<span class="muted ver-date">${v.date ? ago(v.date) : ""}</span></summary>
+      <article class="md">${v.notes ? mdHTML(v.notes) : `<p class="muted">No notes for this release.</p>`}</article></details>`).join("")}</div>
+    <p style="margin:0;font-size:13.5px"><a href="https://github.com/${esc(a.repo)}/releases" target="_blank" rel="noopener">All releases on GitHub</a>${a.official ? ` · <a href="${esc(a.official)}" target="_blank" rel="noopener">Official download page</a>` : ""}</p>
+  </div>`;
 }
 function detailsHTML(a, d) {
   const rows = [
@@ -1060,15 +1461,17 @@ function openPalette(initial = "") {
       sec.push(["Do more", [{ kind: "go", href: "#col-trending", html: `<span class="gl">${svg("M3 17l6-6 4 4 8-8M15 7h6v6", 17, "var(--t-high)")}</span><strong>Trending this week</strong><span class="d">Apps gaining stars fastest</span>` }, { kind: "go", href: "#submit", html: `<span class="gl">${svg("M12 5v14M5 12h14", 17, "var(--muted)")}</span><strong>Suggest an app</strong><span class="d">Add a GitHub project to OpenShelf</span>` }]]);
       sec.push(["Collections", COLLECTIONS.slice(0, 4).map((c) => ({ kind: "go", href: "#col-" + c.id, html: `<span class="gl">${svg("M4 6h16M4 12h16M4 18h10", 17, "var(--muted)")}</span><strong>${esc(c.title)}</strong><span class="d">${esc(c.desc)}</span>` }))]);
     } else {
-      const isAlt = /^(alternatives?|replace|instead of)\b/.test(ql);
-      const altQ = ql.replace(/^(alternatives?|replace|instead of)\s*(to|for|of)?\s*/, "");
-      const alts = [...S.alts.entries()].filter(([, v]) => altQ.length > 1 && v.name.toLowerCase().startsWith(altQ)).slice(0, 3);
-      const apps = searchApps(isAlt ? altQ : q, S.apps.filter((a) => fitsOS(a))).slice(0, 8);
+      const P = parseQuery(q);
+      const altQ = P.target || P.terms.join(" ");
+      const r = smartSearch(q, S.apps.filter((a) => fitsOS(a)));
+      const exact = r.note?.type === "alt" ? [[r.note.key, S.alts.get(r.note.key)]] : [];
+      const alts = [...exact, ...[...S.alts.entries()].filter(([k, v]) => altQ.length > 1 && k !== r.note?.key && squash(v.name).startsWith(squash(altQ)))].slice(0, 3);
+      const apps = r.apps.slice(0, 8);
       if (alts.length) sec.push(["Alternatives", alts.map(([k, v]) => ({ kind: "go", href: "#alt-" + k, html: `<span class="gl">${svg("M7 7h10v10M7 17 17 7", 17, "var(--t-high)")}</span><strong>Alternatives to ${esc(v.name)}</strong><span class="d">${v.apps.length} open-source app${v.apps.length > 1 ? "s" : ""}</span>` }))]);
       if (apps.length) sec.push(["Apps", apps.map((a) => ({ kind: "go", href: "#app-" + a.id, html: `${iconHTML(a)}<strong>${esc(a.name)}</strong><span class="d">${esc(a.desc)}</span>${trustPill(a)}` }))]);
       const cats = S.meta.categories.filter((c) => c.name.toLowerCase().includes(ql)).slice(0, 3);
       if (cats.length) sec.push(["Categories", cats.map((c) => ({ kind: "go", href: "#cat-" + c.id, html: `<span class="gl">${svg(CAT[c.id][0], 18, CAT[c.id][1])}</span><strong>${esc(c.name)}</strong>` }))]);
-      sec.push(["", [{ kind: "all", q: isAlt ? altQ : q, html: `<span class="gl">${svg("M5 12h14m-6-6 6 6-6 6", 17, "var(--muted)")}</span><strong>See all results for “${esc(q)}”</strong>` }]]);
+      sec.push(["", [{ kind: "all", q, html: `<span class="gl">${svg("M5 12h14m-6-6 6 6-6 6", 17, "var(--muted)")}</span><strong>See all results for “${esc(q)}”</strong>` }]]);
     }
     items = sec.flatMap((s) => s[1]); sel = 0;
     let i = 0;
@@ -1172,6 +1575,13 @@ function selectFallback(btn) { const code = btn.parentElement.querySelector("cod
 $("#open-pal").addEventListener("click", () => openPalette());
 document.addEventListener("click", (e) => {
   if (e.target.closest("[data-open-pal]")) { openPalette(); return; }
+  const sv = e.target.closest("[data-save]");
+  if (sv) {
+    e.preventDefault();
+    const a = S.byId.get(sv.dataset.save), on = Saved.toggle(sv.dataset.save);
+    toast(on ? `Saved ${a.name}. New versions will show on your Saved page.` : `Removed ${a.name} from saved`);
+    return;
+  }
   const get = e.target.closest("[data-get]");
   if (get) { e.preventDefault(); openInstall(S.byId.get(get.dataset.get)); return; }
   const card = e.target.closest("[data-card]");

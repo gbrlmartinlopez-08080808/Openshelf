@@ -1,0 +1,38 @@
+name: Publish site code
+
+# A change to the page or its code (site/index.html, site/app.js) goes live in
+# about a minute: the bundled shell.json on gh-pages is rebuilt and replaced,
+# without waiting for the daily catalog update. Free, no secrets needed.
+on:
+  push:
+    branches: [main]
+    paths: ["site/index.html", "site/app.js", "crawler/build_shell.py"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: site
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Replace shell.json on gh-pages
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p site/data && python3 crawler/build_shell.py
+          git clone -q --depth 1 --branch gh-pages "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git" pages
+          cp site/data/shell.json pages/data/shell.json
+          cd pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/shell.json
+          if git diff --cached --quiet; then echo "shell.json unchanged"; exit 0; fi
+          git commit -q --amend -m "Catalog update"
+          git push -q --force origin gh-pages

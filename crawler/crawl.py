@@ -30,9 +30,14 @@ CACHE = ROOT / "crawler" / ".cache"
 OUT = ROOT / "site" / "data"
 CACHE.mkdir(parents=True, exist_ok=True)
 
-MAX_APPS = int(os.environ.get("MAX_APPS", "6000"))       # catalog size cap
+MAX_APPS = int(os.environ.get("MAX_APPS", "12000"))      # catalog size cap
 MIN_STARS = int(os.environ.get("MIN_STARS", "50"))
 STALE_DAYS = float(os.environ.get("STALE_DAYS", "3"))    # refresh period per app
+SWEEP_DAYS = float(os.environ.get("SWEEP_DAYS", "3"))    # wide discovery sweep period
+RUN_BUDGET = float(os.environ.get("RUN_BUDGET_MIN", "270")) * 60   # stop slow stages in time to publish
+T0 = time.time()
+KNOWN = {a["repo"].lower(): a for a in json.loads((Path(__file__).resolve().parent / "known_apps.json").read_text())["apps"]}
+ALTS = {k: v for k, v in json.loads((Path(__file__).resolve().parent / "alternatives.json").read_text())["alternatives"].items() if not v.get("skip")}
 UA = "OpenShelf-crawler/1.0 (open-source app catalog)"
 NOW = dt.datetime.now(dt.timezone.utc)
 
@@ -96,6 +101,42 @@ def days_since(s):
     return (NOW - t).total_seconds() / 86400 if t else None
 
 
+def out_of_time(reserve_min=0):
+    """True once the run has used its time budget minus a reserve for later stages."""
+    return time.time() - T0 > RUN_BUDGET - reserve_min * 60
+
+
+def chunks(xs, n=200):
+    for i in range(0, len(xs), n):
+        yield xs[i:i + n]
+
+
+# Example keys inside READMEs and release notes would make GitHub's push
+# protection reject the published data, so anything shaped like a credential
+# is blanked before publishing. (These are other projects' docs, not ours.)
+SECRET_RX = re.compile("|".join([
+    r"GOCSPX-[A-Za-z0-9_-]{20,}",                                  # Google OAuth client secret
+    r"\b\d{6,}-[a-z0-9]{20,}\.apps\.googleusercontent\.com\b",     # Google OAuth client id
+    r"\bAIza[0-9A-Za-z_-]{35}\b",                                   # Google API key
+    r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",                                # AWS access key id
+    r"\bgh[pousr]_[A-Za-z0-9]{30,}\b", r"\bgithub_pat_[A-Za-z0-9_]{40,}\b",
+    r"\bxox[abposr]-[A-Za-z0-9-]{10,}\b", r"https://hooks\.slack\.com/services/[A-Za-z0-9/]+",
+    r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}\b",                     # Stripe
+    r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{32,}\b",                     # OpenAI / Anthropic
+    r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b",               # SendGrid
+    r"\bnpm_[A-Za-z0-9]{36}\b", r"\bpypi-[A-Za-z0-9_-]{50,}\b", r"\bglpat-[A-Za-z0-9_-]{20,}\b",
+    r"\b(?:AC|SK)[0-9a-f]{32}\b",                                    # Twilio
+    r"\b[MN][A-Za-z\d]{23,25}\.[\w-]{6}\.[\w-]{27,}\b",               # Discord bot token
+    r"\bhf_[A-Za-z0-9]{30,}\b", r"\bdop_v1_[a-f0-9]{64}\b", r"\bshp(?:at|ss|pa)_[a-fA-F0-9]{32}\b",
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)",
+    r"(?:[Cc]lient_secret|CLIENT_SECRET|api_secret|API_SECRET|secret_key|SECRET_KEY|access_token|ACCESS_TOKEN|auth_token|AUTH_TOKEN)[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9/+_-]{24,}",
+]))
+
+
+def scrub(text):
+    return SECRET_RX.sub("[redacted]", text) if text else text
+
+
 GH_RE = re.compile(r"github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
 SKIP_OWNERS = {"sponsors", "orgs", "topics", "user-attachments", "features", "apps", "marketplace"}
 
@@ -147,6 +188,7 @@ AWESOME_LISTS = [
     "https://raw.githubusercontent.com/sb2nov/mac-setup/main/README.md",
 ]
 SCOOP_BUCKETS = ["Extras", "Games", "Nonportable"]
+DATA_URL = os.environ.get("OPENSHELF_DATA_URL", "https://gbrlmartinlopez-08080808.github.io/Openshelf/data/")
 SUPABASE = os.environ.get("OPENSHELF_SUPABASE_URL", "https://ojynxqftqaaeiuphctqr.supabase.co")
 SUPABASE_KEY = os.environ.get("OPENSHELF_SUPABASE_KEY", "sb_publishable_7DXcXfhLrA1r_3cgp09fpg__UwAtbty")
 
@@ -213,6 +255,11 @@ def discover():
                 break
 
     discover_more(add)
+    discover_known(add, {c["token"]: c for c in casks})
+    try:
+        sweep(add)
+    except Exception as e:                 # a failed sweep must never stop the daily update
+        log("sweep failed:", e)
 
     # Keep any repo that was in the previous catalog so apps never vanish
     # just because a source changed shape for a day.
@@ -307,6 +354,122 @@ def discover_more(add):
                 add(repo, "submitted", {"at": row.get("created_at")})
     except Exception as e:
         log("  submissions unavailable:", e)
+
+
+def scoop_manifest(ref):
+    """'extras/gimp' -> parsed manifest from that Scoop bucket (cloned on demand)."""
+    bk, name = ref.split("/", 1)
+    bucket = CACHE / f"scoop-{bk.lower()}"
+    if not bucket.exists():
+        subprocess.run(["git", "clone", "-q", "--depth", "1",
+                        f"https://github.com/ScoopInstaller/{bk.capitalize()}.git", str(bucket)], check=False)
+    f = bucket / "bucket" / f"{name}.json"
+    try:
+        return json.loads(f.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return None
+
+
+def discover_known(add, casks):
+    """Famous apps that live outside GitHub releases (GIMP, LibreOffice, VLC...).
+    Package ids are checked against the live package lists, so a renamed
+    package is skipped instead of producing a broken install command."""
+    log(f"discover: {len(KNOWN)} well-known apps")
+    fh = load("flathub.json", {})
+    for repo, k in KNOWN.items():
+        add(repo, "known", {"name": k["name"], "download": k.get("download"), "home": k.get("home")})
+        for tok in ([k["brew"]] if isinstance(k.get("brew"), str) else k.get("brew") or []):
+            c = casks.get(tok)
+            if c:
+                add(repo, "brew", {
+                    "token": c["token"], "name": (c.get("name") or [None])[0], "desc": c.get("desc"),
+                    "homepage": c.get("homepage"), "version": c.get("version"),
+                    "auto_updates": bool(c.get("auto_updates")), "gatekeeper_fail": False,
+                    "deprecated": bool(c.get("deprecated") or c.get("disabled")),
+                    "deprecation_reason": c.get("deprecation_reason") or c.get("disable_reason"), "min_macos": None})
+                break
+        if k.get("scoop"):
+            mf = scoop_manifest(k["scoop"])
+            if mf:
+                bk, name = k["scoop"].split("/", 1)
+                add(repo, "scoop", {"name": name, "bucket": bk, "desc": mf.get("description"),
+                                    "homepage": mf.get("homepage"), "version": mf.get("version")})
+        if k.get("flathub") and k["flathub"] in fh:
+            info = fh[k["flathub"]]
+            add(repo, "flathub", {"id": k["flathub"], "name": info.get("name"), "summary": info.get("summary")})
+
+
+SWEEP_TOPICS = [
+    # app frameworks and platforms
+    "electron", "tauri", "desktop", "desktop-application", "gui", "gui-application", "macos", "windows",
+    "linux-desktop", "cross-platform", "menubar", "system-tray", "tray-app", "qt5", "pyqt", "pyqt5", "pyside6",
+    "wxwidgets", "javafx", "maui", "dotnet-maui", "uwp", "win32", "libadwaita", "gnome-app", "kde", "flutter-app",
+    "compose-desktop", "compose-multiplatform", "fyne", "dioxus", "imgui", "react-native-windows", "nwjs",
+    # what people look for
+    "photo-editor", "image-editor", "drawing", "painting", "pixel-art", "vector-graphics", "3d", "cad", "3d-printing",
+    "animation", "screen-recording", "screenshot-tool", "video-downloader", "youtube-downloader", "media-player",
+    "music", "audio", "daw", "synthesizer", "podcast", "radio", "subtitles", "streaming", "obs-plugin",
+    "notes", "knowledge-base", "pkm", "zettelkasten", "wiki", "writing", "journal", "mind-map", "kanban", "todo",
+    "calendar", "habit-tracker", "flashcards", "reading", "epub", "pdf", "pdf-editor", "office", "spreadsheet",
+    "presentation", "diagrams", "whiteboard", "budget", "personal-finance", "accounting", "invoice",
+    "chat", "messenger", "matrix", "irc", "email", "mastodon", "fediverse", "nostr", "discord-client",
+    "browser", "web-browser", "privacy", "security-tools", "encryption", "2fa", "authenticator", "vpn",
+    "firewall", "adblock", "password", "file-transfer", "file-sharing", "sync", "backup", "cloud-storage",
+    "remote-desktop", "ssh-client", "sftp", "ftp-client", "network", "network-monitor", "proxy",
+    "git-client", "git-gui", "database-gui", "sql-client", "api-client", "http-client", "rest-client",
+    "devtools", "ide", "text-editor", "markdown", "terminal", "shell", "docker-gui", "kubernetes-gui",
+    "clipboard", "launcher", "productivity", "automation", "hotkeys", "keyboard", "mouse", "window-management",
+    "tiling-window-manager", "wallpaper", "desktop-widgets", "system-utility", "disk-usage", "file-explorer",
+    "cleaner", "uninstaller", "battery", "monitoring", "benchmark", "hardware-monitor", "fan-control",
+    "game", "games", "game-engine", "game-mod", "mod-manager", "modding", "retro-gaming", "game-launcher",
+    "minecraft-launcher", "steam", "emulation", "chess", "education", "learning", "language-learning",
+    "science", "astronomy", "math", "chemistry", "electronics", "gis", "maps", "weather", "health",
+    "local-llm", "llm-client", "chatgpt-desktop", "ai-assistant", "speech-to-text", "text-to-speech",
+    "image-generation", "stable-diffusion-webui", "comfyui", "translation-app", "ocr-app", "rag",
+]
+SWEEP_WORDS = ["desktop app", "desktop application", "for macOS", "for Windows", "menu bar app",
+               "cross-platform app", "open-source alternative", "native app", "electron app", "tauri app"]
+
+
+def sweep(add):
+    """Wide search for apps, every SWEEP_DAYS: many more topics, phrases, and
+    repos created recently, so new apps are found without anyone adding them."""
+    state = load("state.json", {})
+    last = state.get("last_sweep")
+    if last and (days_since(last) or 99) < SWEEP_DAYS and os.environ.get("FORCE_SWEEP") != "1":
+        log(f"sweep: last wide sweep {last[:10]}, next in {SWEEP_DAYS - days_since(last):.1f} days")
+        return
+    found = set()
+
+    def run(q, pages=2):
+        for page in range(1, pages + 1):
+            if out_of_time(200):
+                return
+            items = gh_search(q, page=page)
+            for it in items:
+                r = it["full_name"].lower()
+                add(r, "search", {"topic": q[:60]})
+                remember_meta(it)
+                found.add(r)
+            if len(items) < 100:
+                break
+
+    log(f"sweep: {len(SWEEP_TOPICS)} topics, {len(SWEEP_WORDS)} phrases, new repos")
+    for t in SWEEP_TOPICS:
+        run(f"topic:{t} stars:>={max(MIN_STARS, 100)} archived:false")
+    for w in SWEEP_WORDS:
+        run(f'"{w}" in:description stars:>={max(MIN_STARS, 150)} archived:false', pages=3)
+    # brand-new apps: created in the last ~4 months, already getting attention
+    since = (NOW - dt.timedelta(days=120)).date().isoformat()
+    for t in ("desktop-app", "electron", "tauri", "macos", "windows", "linux", "gui", "app", "desktop", "cross-platform",
+              "swiftui", "flutter", "qt", "gtk", "productivity", "llm", "ai", "privacy", "self-hosted", "open-source"):
+        run(f"topic:{t} created:>{since} stars:>={MIN_STARS}", pages=2)
+    for w in ("desktop app", "macOS app", "Windows app", "menu bar"):
+        run(f'"{w}" in:description created:>{since} stars:>={MIN_STARS}', pages=2)
+    state["last_sweep"] = NOW.isoformat()
+    state["last_sweep_found"] = len(found)
+    save("state.json", state)
+    log(f"sweep: {len(found)} repos seen")
 
 
 # ---------------------------------------------------------------- metadata
@@ -483,6 +646,8 @@ _detail_lock = threading.Lock()
 
 def is_candidate(repo):
     m = META.get(repo)
+    if repo in KNOWN:
+        return bool(m) and not m.get("missing")   # hand-checked: official mirror of a known app
     if not m or m.get("missing") or m.get("fork"):
         return False
     if (m.get("stars") or 0) < (10 if "submitted" in load_cands().get(repo, {}) else MIN_STARS):
@@ -527,6 +692,10 @@ def enrich_one(repo):
     d["total_downloads"] = total_dl
     if releases:
         d["last_release_at"] = releases[0].get("publishedAt")
+    # recent version history with what changed in each one
+    d["versions"] = [{"tag": r.get("tag"), "name": r.get("name"), "date": r.get("publishedAt"),
+                      "pre": bool(r.get("prerelease")), "notes": scrub((r.get("markdown") or "")[:2400])}
+                     for r in releases if not r.get("draft")][:8]
     if chosen:
         names = [a["downloadUrl"].rsplit("/", 1)[-1] for a in chosen.get("assets") or []]
         files = []
@@ -546,7 +715,7 @@ def enrich_one(repo):
     for fn in ("README.md", "readme.md", "Readme.md", "README.MD", "README.markdown", "README.rst", "README.txt", "README", "docs/README.md", ".github/README.md"):
         r = get(f"https://raw.githubusercontent.com/{full}/{br}/{fn}", timeout=30)
         if r is not None and r.text.strip():
-            d["readme"] = r.text[:80000]
+            d["readme"] = r.text[:60000]
             break
     sc = get(f"https://api.securityscorecards.dev/projects/github.com/{full}", timeout=30)
     if sc:
@@ -573,17 +742,36 @@ def enrich():
     pool = [r for r in cands if is_candidate(r)]
     pool.sort(key=lambda r: -(META[r].get("stars") or 0))
     pool = pool[: int(MAX_APPS * 1.6)]     # head-room: some will have no desktop builds
-    todo = [r for r in pool if r not in DETAIL or (days_since(DETAIL[r].get("fetched")) or 99) > STALE_DAYS]
+    for r in KNOWN:
+        if r in cands and is_candidate(r) and r not in pool:
+            pool.append(r)
+    todo = [r for r in pool if r not in DETAIL or (days_since(DETAIL[r].get("fetched")) or 99) > STALE_DAYS
+            or "versions" not in DETAIL[r]]
+    # brand-new apps first, then the ones checked longest ago
+    todo.sort(key=lambda r: (r in DETAIL, DETAIL.get(r, {}).get("fetched") or ""))
     log(f"enrich: {len(pool)} open-source candidates, {len(todo)} to refresh")
     n = 0
+
+    def safe(repo):
+        try:
+            return enrich_one(repo)
+        except Exception as e:
+            log(f"  enrich {repo} failed: {e}")
+            return repo, None
+
     with cf.ThreadPoolExecutor(8) as ex:
-        for repo, d in ex.map(enrich_one, todo):
-            with _detail_lock:
-                DETAIL[repo] = d
-            n += 1
-            if n % 50 == 0:
-                log(f"enrich: {n}/{len(todo)}")
-                save("detail.json", DETAIL)
+        for part in chunks(todo, 160):
+            if out_of_time(75):
+                log(f"enrich: time budget reached, {len(todo) - n} left for the next run")
+                break
+            for repo, d in ex.map(safe, part):
+                n += 1
+                if d is None:
+                    continue
+                with _detail_lock:
+                    DETAIL[repo] = d
+            log(f"enrich: {n}/{len(todo)}")
+            save("detail.json", DETAIL)
     save("detail.json", DETAIL)
 
 
@@ -699,19 +887,30 @@ def image_one(repo):
 
 
 def images():
-    apps = [r for r in DETAIL if is_candidate(r) and has_desktop(r)]
-    apps.sort(key=lambda r: -(META[r].get("stars") or 0))
-    apps = apps[:MAX_APPS]
+    apps = catalog_repos()
     log(f"images: {len(apps)} apps")
     out = load("images.json", {})
     n = 0
+
+    def safe(repo):
+        try:
+            return image_one(repo)
+        except Exception as e:
+            log(f"  images {repo} failed: {e}")
+            return repo, None
+
     with cf.ThreadPoolExecutor(10) as ex:
-        for repo, res in ex.map(image_one, apps):
-            out[repo] = res
-            n += 1
-            if n % 100 == 0:
+        for part in chunks(apps, 300):
+            if out_of_time(45):
+                log("images: time budget reached, the rest waits for the next run")
+                break
+            for repo, res in ex.map(safe, part):
+                n += 1
+                if res is not None:
+                    out[repo] = res
+            if n % 1200 < 300:
                 log(f"images: {n}/{len(apps)}")
-                save("images.json", out)
+            save("images.json", out)
     save("images.json", out)
 
 
@@ -872,26 +1071,41 @@ def load_flathub():
 
 
 def icons():
-    apps = [r for r in DETAIL if is_candidate(r) and has_desktop(r)]
-    apps.sort(key=lambda r: -(META[r].get("stars") or 0))
-    apps = apps[:MAX_APPS]
+    apps = catalog_repos()
     out = load("images.json", {})
     log(f"icons: {len(apps)} apps")
     n = 0
-    with cf.ThreadPoolExecutor(10) as ex:
-        for repo, res in ex.map(icon_one, apps):
-            e = out.setdefault(repo, {"icon": None, "shots": []})
-            key = hashlib.sha1(repo.encode()).hexdigest()[:12]
-            if res.get("icon_src") in ("flathub", "repo", "homepage", "org"):
-                e["icon"], e["icon_src"] = f"{key}-i.webp", res["icon_src"]
-            elif res.get("icon_src") is None and e.get("icon_src") == "avatar" and META[repo].get("owner_type") == "User":
-                e["icon"] = None
-            if res.get("shots") and not e.get("shots"):
-                e["shots"], e["thumb"] = res["shots"], f"{key}-t.webp"
-            n += 1
-            if n % 200 == 0:
-                log(f"icons: {n}/{len(apps)}")
-                save("images.json", out)
+
+    def safe(repo):
+        try:
+            return icon_one(repo)
+        except Exception as e:
+            log(f"  icons {repo} failed: {e}")
+            return repo, {"icon_src": "error"}
+
+    def results():
+        with cf.ThreadPoolExecutor(10) as ex:
+            for part in chunks(apps, 300):
+                if out_of_time(25):
+                    log("icons: time budget reached, the rest waits for the next run")
+                    return
+                yield from ex.map(safe, part)
+
+    for repo, res in results():
+        if res.get("icon_src") == "error":
+            continue
+        e = out.setdefault(repo, {"icon": None, "shots": []})
+        key = hashlib.sha1(repo.encode()).hexdigest()[:12]
+        if res.get("icon_src") in ("flathub", "repo", "homepage", "org"):
+            e["icon"], e["icon_src"] = f"{key}-i.webp", res["icon_src"]
+        elif res.get("icon_src") is None and e.get("icon_src") == "avatar" and META[repo].get("owner_type") == "User":
+            e["icon"] = None
+        if res.get("shots") and not e.get("shots"):
+            e["shots"], e["thumb"] = res["shots"], f"{key}-t.webp"
+        n += 1
+        if n % 200 == 0:
+            log(f"icons: {n}/{len(apps)}")
+            save("images.json", out)
     save("images.json", out)
     c = collections.Counter((out.get(r) or {}).get("icon_src") if (out.get(r) or {}).get("icon") else "none" for r in apps)
     log("icons: sources " + ", ".join(f"{k} {v}" for k, v in c.most_common()))
@@ -906,6 +1120,8 @@ NOT_APP_TOPICS = {"font", "fonts", "typeface", "icons", "icon-font", "programmin
 
 
 def is_app(repo):
+    if repo in KNOWN:
+        return True
     m, srcs = META[repo], load_cands().get(repo, {})
     if (srcs.get("brew") or {}).get("token", "").startswith("font-"):
         return False
@@ -919,10 +1135,17 @@ def is_app(repo):
     return True
 
 
+def catalog_repos():
+    """Repos that make the catalog: well-known apps first, then by stars."""
+    apps = [r for r in DETAIL if r in META and is_candidate(r) and has_desktop(r)]
+    apps.sort(key=lambda r: (r not in KNOWN, -(META[r].get("stars") or 0)))
+    return apps[:MAX_APPS]
+
+
 def has_desktop(repo):
     d, srcs = DETAIL.get(repo, {}), load_cands().get(repo, {})
     files = (d.get("release") or {}).get("files") or []
-    return is_app(repo) and (bool(files) or "brew" in srcs or "scoop" in srcs or "flathub" in srcs)
+    return is_app(repo) and (bool(files) or repo in KNOWN or "brew" in srcs or "scoop" in srcs or "flathub" in srcs)
 
 
 _CANDS = None
@@ -939,6 +1162,13 @@ OSI_COMMON = {"MIT", "Apache-2.0", "GPL-3.0", "GPL-2.0", "AGPL-3.0", "LGPL-3.0",
               "BSD-3-Clause", "BSD-2-Clause", "MPL-2.0", "ISC", "Unlicense", "EPL-2.0",
               "GPL-3.0-or-later", "GPL-2.0-or-later", "0BSD", "Zlib", "CC0-1.0", "WTFPL", "BSL-1.0",
               "EUPL-1.2", "Artistic-2.0", "MS-PL", "OFL-1.1"}
+
+
+def license_of(repo):
+    lic = META[repo].get("license")
+    if repo in KNOWN and (not lic or lic in ("NOASSERTION", "OTHER")):
+        return KNOWN[repo].get("license") or lic
+    return lic
 
 
 def trust(repo):
@@ -960,6 +1190,11 @@ def trust(repo):
         c += min(6, 6 * math.log10(committers) / 2)             # 100 contributors = full
     else:
         c += 2
+    if repo in KNOWN:
+        # a hand-picked flagship app: its GitHub mirror's stars and download
+        # counts miss most of its users, who download from the official site
+        c = max(c, 20)
+        pros.append("One of the best-known open-source apps in its field")
     community = round(min(25, c), 1)
     if stars >= 10000:
         pros.append(f"Very widely used: {stars:,} GitHub stars")
@@ -978,6 +1213,12 @@ def trust(repo):
         mt += 13 if push_days < 30 else 10 if push_days < 90 else 6 if push_days < 365 else 1
     if rel_days is not None:
         mt += 12 if rel_days < 60 else 9 if rel_days < 180 else 5 if rel_days < 365 else 1
+    if repo in KNOWN and not m.get("archived") and any(
+            s in srcs and not (srcs[s] or {}).get("deprecated") for s in ("brew", "scoop", "flathub")):
+        # released from its own site, so GitHub release dates are missing;
+        # current packages in Homebrew/Scoop/Flathub show it is maintained
+        mt = max(mt, 20)
+        push_days = min(push_days or 0, 29) if push_days is not None and push_days < 400 else push_days
     maintenance = mt
     if m.get("archived"):
         maintenance = 0
@@ -991,7 +1232,10 @@ def trust(repo):
 
     # 3. Security practices (0-20): OpenSSF Scorecard
     sc = (d.get("scorecard") or {}).get("score")
-    if sc is not None:
+    if sc is not None and repo in KNOWN and sc < 5:
+        security = 9.0                     # Scorecard only sees the read-only GitHub mirror
+        cons.append("Security checks ran on the GitHub mirror only; main development happens elsewhere")
+    elif sc is not None:
         security = round(sc * 2, 1)
         checks = {x["name"]: x.get("score") for x in d["scorecard"].get("checks", [])}
         if sc >= 7:
@@ -1014,6 +1258,12 @@ def trust(repo):
     if rel.get("files"):
         ri += 6                                 # built and published on GitHub itself
         pros.append("Downloads come straight from the project's own GitHub releases")
+    elif repo in KNOWN:
+        ri += 6
+        pros.append("Downloads come from the project's official website")
+        if "brew" in srcs or "scoop" in srcs:
+            ri += 4
+            pros.append("Homebrew/Scoop packages pin the download's checksum")
     elif "brew" in srcs or "scoop" in srcs:
         ri += 4
     if integ.get("checksums"):
@@ -1028,13 +1278,13 @@ def trust(repo):
     if brew.get("gatekeeper_fail"):
         ri = max(0, ri - 4)
         cons.append("macOS Gatekeeper rejects this app (not notarized by Apple); you'll need to approve it manually")
-    if not integ.get("checksums") and not integ.get("signatures") and rel.get("files"):
+    if not integ.get("checksums") and not integ.get("signatures") and rel.get("files") and repo not in KNOWN:
         cons.append("OpenShelf didn't find checksums or signatures in the release data it checked")
     integrity = min(15, ri)
 
     # 5. Transparency (0-15)
     tr = 0
-    lic = m.get("license")
+    lic = license_of(repo)
     if lic in OSI_COMMON:
         tr += 5
     elif lic:
@@ -1129,6 +1379,8 @@ GENERIC = {"desktop", "app", "client", "gui", "ui", "core", "electron", "desktop
 
 
 def pretty_name(repo):
+    if repo in KNOWN:
+        return KNOWN[repo]["name"]
     m, srcs = META[repo], load_cands().get(repo, {})
     n = (srcs.get("brew") or {}).get("name")
     if m["full_name"].split("/")[1].lower() in GENERIC:
@@ -1197,13 +1449,12 @@ def trend_of(hist, m):
 def build():
     imgs = load("images.json", {})
     cands = load_cands()
-    apps = [r for r in DETAIL if is_candidate(r) and has_desktop(r)]
-    apps.sort(key=lambda r: -(META[r].get("stars") or 0))
-    apps = apps[:MAX_APPS]
+    apps = catalog_repos()
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "apps").mkdir(exist_ok=True)
 
     used, catalog, details = set(), [], {}
+    run_updated = []
     for repo in apps:
         m, d, srcs = META[repo], DETAIL[repo], cands.get(repo, {})
         name = pretty_name(repo)
@@ -1231,10 +1482,21 @@ def build():
             install["scoop"] = f"scoop bucket add {bk}; scoop install {bk}/{srcs['scoop']['name']}"
         if "flathub" in srcs:
             install["flathub"] = f"flatpak install flathub {srcs['flathub']['id']}"
-        desc = m.get("description") or (srcs.get("flathub") or {}).get("summary") or (srcs.get("brew") or {}).get("desc") or (srcs.get("scoop") or {}).get("desc") or ""
+        k = KNOWN.get(repo) or {}
+        desc = k.get("desc") or m.get("description") or (srcs.get("flathub") or {}).get("summary") or (srcs.get("brew") or {}).get("desc") or (srcs.get("scoop") or {}).get("desc") or ""
         hist = HIST.setdefault(repo, {"first": TODAY, "baseline": HIST_FIRST_RUN, "stars": {}})
         hist["stars"][TODAY] = m.get("stars") or 0
         hist["stars"] = dict(sorted(hist["stars"].items())[-60:])
+        version = rel.get("tag") or (srcs.get("brew") or {}).get("version") or (srcs.get("scoop") or {}).get("version")
+        if version:
+            version = str(version).split(",")[0]
+        prev_v = hist.get("v")
+        if version and prev_v and version != prev_v and not m.get("archived"):
+            run_updated.append({"id": slug, "from": prev_v, "to": version,
+                                "date": rel.get("date") or d.get("last_release_at")})
+        if version and version != prev_v:
+            hist["v"] = version
+            hist["vlog"] = ([[version, TODAY]] + [x for x in hist.get("vlog", []) if x[0] != version])[:12]
         trend = trend_of(hist, m)
         shard = int(hashlib.sha1(slug.encode()).hexdigest(), 16) % 512
         catalog.append({
@@ -1242,11 +1504,13 @@ def build():
             "ownerType": m.get("owner_type"), "desc": desc.strip()[:300],
             "cat": categorize(repo), "topics": (m.get("topics") or [])[:8],
             "stars": m.get("stars"), "forks": m.get("forks"), "issues": m.get("open_issues"),
-            "lang": m.get("language"), "license": m.get("license"), "licenseName": m.get("license_name"),
+            "lang": m.get("language"), "license": license_of(repo), "licenseName": m.get("license_name") if m.get("license") == license_of(repo) else license_of(repo),
             "created": m.get("created_at"), "pushed": m.get("pushed_at"), "archived": m.get("archived"),
-            "homepage": m.get("homepage") or (srcs.get("brew") or {}).get("homepage"),
+            "homepage": k.get("home") or m.get("homepage") or (srcs.get("brew") or {}).get("homepage"),
+            "official": k.get("download"),
+            "alt": alts_for(repo, m),
             "platforms": plats, "oneClick": sorted({f["os"] for f in files}, key=order.get),
-            "version": rel.get("tag") or (srcs.get("brew") or {}).get("version") or (srcs.get("scoop") or {}).get("version"),
+            "version": version,
             "released": rel.get("date") or d.get("last_release_at"),
             "downloads": d.get("total_downloads") or 0, "committers": d.get("committers"),
             "trust": score, "level": level, "parts": parts,
@@ -1260,8 +1524,11 @@ def build():
         })
         details.setdefault(shard, {})[slug] = {
             "pros": pros, "cons": cons,
-            "release": {k: rel.get(k) for k in ("tag", "name", "date", "prerelease", "notes", "integrity", "all_assets")} if rel else None,
-            "files": files, "readme": d.get("readme"), "branch": m.get("default_branch"),
+            "release": {**{x: rel.get(x) for x in ("tag", "name", "date", "prerelease", "integrity", "all_assets")},
+                        "notes": scrub(rel.get("notes"))} if rel else None,
+            "files": files, "readme": scrub((d.get("readme") or "")[:40000]) or None, "branch": m.get("default_branch"),
+            "versions": [{**v, "notes": scrub((v.get("notes") or "")[:1500])} for v in (d.get("versions") or [])[:6]],
+            "seen": hist.get("vlog", [])[:8], "official": k.get("download"),
             "scorecard": d.get("scorecard"), "shots": im.get("shots") or [],
             "brew": srcs.get("brew"), "scoop": srcs.get("scoop"), "releaseCount": d.get("release_count"),
         }
@@ -1309,8 +1576,64 @@ def build():
                         "flathub": sum("flathub" in a["sources"] for a in catalog),
                         "list": sum("list" in a["sources"] for a in catalog),
                         "submitted": sum("submitted" in a["sources"] for a in catalog)}}
+    in_cat = collections.Counter(x for a in catalog for x in a["alt"])
+    by_repo = {a["repo"].lower(): a["id"] for a in catalog}
+    meta["alternatives"] = {n: {"kind": v.get("kind"), "words": v.get("words", []), "count": in_cat[n],
+                                "picks": [by_repo[r] for r in v.get("repos", []) if r in by_repo]}
+                            for n, v in ALTS.items() if in_cat[n]}
+    write_updates(catalog, run_updated, meta)
     (OUT / "catalog.json").write_text(json.dumps({"meta": meta, "apps": catalog}, separators=(",", ":")))
     log(f"build: {len(catalog)} apps, {len(details)} detail shards, {len(keep)} images")
+
+
+def alts_for(repo, m):
+    """Paid/closed apps this one replaces, from the curated list."""
+    topics = set(m.get("topics") or [])
+    return [n for n, v in ALTS.items() if repo in v.get("repos", []) or topics & set(v.get("topics", []))][:6]
+
+
+GENERIC_TOPICS = {"desktop", "desktop-app", "app", "electron", "tauri", "macos", "windows", "linux", "gui",
+                  "cross-platform", "open-source", "opensource", "free", "hacktoberfest", "javascript", "typescript",
+                  "rust", "python", "go", "golang", "cpp", "c", "java", "kotlin", "swift", "csharp", "dotnet", "react",
+                  "vue", "svelte", "nodejs", "electron-app", "tauri-app", "desktop-application", "macos-app",
+                  "windows-app", "linux-app", "qt", "gtk", "flutter", "swiftui", "self-hosted", "awesome"}
+
+
+def write_updates(catalog, run_updated, meta):
+    """updates.json: what changed in each run (new apps, new versions, new kinds of apps)."""
+    prev = load("updates.json", None)
+    if prev is None:                       # cache lost: continue from the published copy
+        try:
+            r = get(DATA_URL + "updates.json", timeout=30)
+            prev = r.json() if r else None
+        except Exception:
+            prev = None
+    runs = (prev or {}).get("runs", [])
+    added = [a for a in catalog if a["added"] == TODAY]
+    by = {a["id"]: a for a in catalog}
+    topics = collections.Counter(t for a in added for t in a["topics"] if t not in GENERIC_TOPICS)
+    cats = collections.Counter(a["cat"] for a in added)
+    run = {"date": TODAY, "at": NOW.isoformat(), "count": len(catalog),
+           "added": [a["id"] for a in sorted(added, key=lambda a: -(a["stars"] or 0))],
+           "updated": sorted(run_updated, key=lambda u: -((by.get(u["id"]) or {}).get("stars") or 0)),
+           "kinds": [{"topic": t, "count": n} for t, n in topics.most_common(12) if n >= 2],
+           "cats": dict(cats.most_common())}
+    if runs and runs[0].get("date") == TODAY:          # second run on the same day: merge
+        old = runs.pop(0)
+        run["added"] = list(dict.fromkeys(old.get("added", []) + run["added"]))
+        seen = {u["id"] for u in run["updated"]}
+        run["updated"] += [u for u in old.get("updated", []) if u["id"] not in seen]
+    runs = [run] + [r for r in runs if r.get("added") or r.get("updated")]
+    # drop ids that left the catalog so the site never links to a missing app
+    for r in runs:
+        r["added"] = [i for i in r.get("added", []) if i in by]
+        r["updated"] = [u for u in r.get("updated", []) if u["id"] in by]
+    runs = runs[:40]
+    out = {"generated": NOW.isoformat(), "runs": runs}
+    save("updates.json", out)
+    (OUT / "updates.json").write_text(json.dumps(out, separators=(",", ":")))
+    meta["lastRun"] = {"added": len(run["added"]), "updated": len(run["updated"])}
+    log(f"updates: {len(run['added'])} new apps, {len(run['updated'])} new versions this run")
 
 
 def iconsrc():
@@ -1350,5 +1673,24 @@ if __name__ == "__main__":
     steps = {"discover": [discover], "meta": [fetch_meta], "enrich": [enrich],
              "images": [images], "icons": [icons], "build": [build], "iconsrc": [iconsrc],
              "all": [discover, fetch_meta, enrich, images, icons, build]}[stage]
+    failed = []
     for s in steps:
-        s()
+        if stage == "all" and s is not build and out_of_time(20):
+            log(f"{s.__name__}: skipped, out of time")
+            continue
+        try:
+            s()
+        except Exception:
+            # one broken source or stage must not stop the catalog from being rebuilt
+            import traceback
+            traceback.print_exc()
+            failed.append(s.__name__)
+            if s is build:
+                raise
+    st = load("state.json", {})
+    st.update({"last_run": NOW.isoformat(), "failed_stages": failed, "minutes": round((time.time() - T0) / 60)})
+    save("state.json", st)
+    if stage == "all" and OUT.exists():
+        (OUT / "status.json").write_text(json.dumps({"generated": NOW.isoformat(), "failed_stages": failed,
+                                                     "last_sweep": st.get("last_sweep"),
+                                                     "minutes": st["minutes"]}))
