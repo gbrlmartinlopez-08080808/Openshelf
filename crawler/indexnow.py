@@ -3,7 +3,7 @@
 import re, sys
 import requests
 
-SITE = "https://openshelf-apps.vercel.app"
+SITE = "https://openshelf.live"
 KEY = "d952b9ba8d3d293c2d3ecc25c0cf604d"     # public by design; served at /<KEY>.txt
 urls = re.findall(r"<loc>(.*?)</loc>", requests.get(SITE + "/sitemap.xml", timeout=60).text)
 body = {"host": SITE.split("//")[1], "key": KEY, "keyLocation": f"{SITE}/{KEY}.txt", "urlList": urls[:10000]}

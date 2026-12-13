@@ -45,7 +45,7 @@ def prepare():
     PAGES.mkdir()
     shutil.copytree(ROOT / "site" / "data", PAGES / "data")
     (PAGES / "index.html").write_text('<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" '
-                                      'content="0; url=https://openshelf-apps.vercel.app/"><title>OpenShelf</title>')
+                                      'content="0; url=https://openshelf.live/"><title>OpenShelf</title>')
     (PAGES / ".nojekyll").write_text("")
     if os.environ.get("FRESH_SHELL", "1") == "1":
         fresh_shell()

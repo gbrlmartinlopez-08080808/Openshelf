@@ -41,7 +41,7 @@ Levels: High 75+, Good 60+, Use caution 42+, Low below 42. Archived projects are
 
 | Part | Where | Cost |
 |---|---|---|
-| Page renderer (`hosting/api/render.js`) and routing (`hosting/vercel.json`) | Vercel project `openshelf-apps` (root directory `hosting`), deployed from `main` on every push, https://openshelf-apps.vercel.app | Free (Hobby) |
+| Page renderer (`hosting/api/render.js`) and routing (`hosting/vercel.json`) | Vercel project `openshelf-apps` (root directory `hosting`), deployed from `main` on every push, https://openshelf.live | Free (Hobby) |
 | Page, code and catalog data (`site/data/*.json`, `og.png`) | `gh-pages` branch of this repo, served by GitHub Pages at `https://gbrlmartinlopez-08080808.github.io/Openshelf/data/` | Free |
 | Reviews and review reports | Supabase, schema `openshelf` (not exposed); functions `openshelf_list_reviews`, `openshelf_upsert_review`, `openshelf_delete_review`, `openshelf_report_review` | Free tier |
 | Private preview | claude.ai artifact (reviews use the artifact database there) | Included |

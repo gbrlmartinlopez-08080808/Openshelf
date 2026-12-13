@@ -808,7 +808,7 @@ async function viewSubmit() {
       <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><button class="btn btn-dark" type="submit">Suggest this app</button><span class="muted" id="sub-msg" style="font-size:13.5px"></span></div>
     </form>
     <h2>Recently suggested</h2><div id="sub-list" class="panel"><div class="skel"></div></div>`
-    : `<div class="notice" style="margin-top:20px">Suggestions are collected on the public site: <a href="https://openshelf-apps.vercel.app/submit" target="_blank" rel="noopener">openshelf-apps.vercel.app/submit</a>.</div>`}
+    : `<div class="notice" style="margin-top:20px">Suggestions are collected on the public site: <a href="https://openshelf.live/submit" target="_blank" rel="noopener">openshelf.live/submit</a>.</div>`}
   </div>`;
   if (!sb) return;
   const rpc = async (fn, body) => {

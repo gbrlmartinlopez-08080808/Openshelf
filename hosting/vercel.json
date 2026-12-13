@@ -1,11 +1,36 @@
 {
   "rewrites": [
-    { "source": "/((?!api/).*)", "destination": "/api/render?path=/$1" }
+    {
+      "source": "/((?!api/).*)",
+      "destination": "/api/render?path=/$1"
+    }
   ],
   "headers": [
-    { "source": "/(.*)", "headers": [
-      { "key": "X-Content-Type-Options", "value": "nosniff" },
-      { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" }
-    ] }
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        }
+      ]
+    }
+  ],
+  "redirects": [
+    {
+      "source": "/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "openshelf-apps.vercel.app"
+        }
+      ],
+      "destination": "https://openshelf.live/:path*",
+      "permanent": true
+    }
   ]
 }

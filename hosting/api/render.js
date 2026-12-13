@@ -6,7 +6,7 @@
 // /feed.xml. Data comes from GitHub Pages and is cached in memory + CDN.
 "use strict";
 
-const SITE = "https://openshelf-apps.vercel.app";
+const SITE = (process.env.OPENSHELF_SITE_URL || "https://openshelf.live").replace(/\/$/, "");
 // Where the catalog files live: the gh-pages branch of the GitHub repo, served by GitHub Pages
 // and refreshed daily by .github/workflows/update.yml. Override with OPENSHELF_DATA_URL in Vercel.
 const DATA = (process.env.OPENSHELF_DATA_URL || "https://gbrlmartinlopez-08080808.github.io/Openshelf/data/").replace(/\/?$/, "/");

@@ -8,7 +8,7 @@ name: Update catalog
 #   * refreshes releases, version history, icons and trust scores
 #   * writes updates.json (new apps, new versions, new kinds of apps per run)
 #   * publishes the data to the gh-pages branch, which the live site
-#     (openshelf-apps.vercel.app) reads within ~30 minutes
+#     (openshelf.live) reads within ~30 minutes
 #
 # Built to keep working without maintenance:
 #   * every stage has a time budget, and a failing source or stage is skipped,

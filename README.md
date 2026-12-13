@@ -2,7 +2,7 @@
 
 Find and compare open-source apps for **Windows, macOS, and Linux**. OpenShelf is a searchable directory of apps from GitHub. It shows signals like recent releases, maintenance activity, and available checksums, then links you to the original project for downloads.
 
-**[Browse apps](https://openshelf-apps.vercel.app/browse)** · **[See the OBS Studio listing](https://openshelf-apps.vercel.app/app/obs-studio)** · **[How app scores work](https://openshelf-apps.vercel.app/trust)**
+**[Browse apps](https://openshelf.live/browse)** · **[See the OBS Studio listing](https://openshelf.live/app/obs-studio)** · **[How app scores work](https://openshelf.live/trust)**
 
 ## How it works
 

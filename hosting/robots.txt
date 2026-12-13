@@ -42,4 +42,4 @@ Allow: /
 User-agent: DuckAssistBot
 Allow: /
 
-Sitemap: https://openshelf-apps.vercel.app/sitemap.xml
+Sitemap: https://openshelf.live/sitemap.xml
