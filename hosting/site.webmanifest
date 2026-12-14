@@ -1,0 +1,14 @@
+{
+  "name": "OpenShelf",
+  "short_name": "OpenShelf",
+  "description": "Free directory of open-source desktop apps for Windows, macOS and Linux, with trust scores and direct downloads.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#efeee8",
+  "theme_color": "#161615",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
