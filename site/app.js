@@ -518,7 +518,7 @@ window.addEventListener("hashchange", () => { if (!PATHS || location.hash !== "#
 window.addEventListener("popstate", () => route());
 if (PATHS) new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((n) => n.nodeType === 1 && linkify(n)))).observe(document.body, { childList: true, subtree: true });
 
-function setTitle(t) { document.title = t ? `${t} | OpenShelf` : "OpenShelf: open-source apps, checked before you download"; }
+function setTitle(t) { document.title = t ? `${t} | OpenShelf` : "OpenShelf: Largest open-source software collection"; }
 
 /* ---------- home ---------- */
 function viewHome() {
